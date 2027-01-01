@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.NoticeSource
 import me.rerere.rikkahub.data.model.ReportSource
 import me.rerere.rikkahub.data.model.ResponseBlock
 import me.rerere.rikkahub.data.model.execution
@@ -29,13 +30,13 @@ internal fun Conversation.requiresBoundMetadata(): Boolean {
     for (node in messageNodes) {
         val candidates = node.candidates
         if (candidates == null) {
-            if (node.currentMessage.originalSite?.origin.isCollaboration()) return true
+            if (node.currentMessage.originalSite?.origin.requiresBoundMetadata()) return true
             continue
         }
         for (entry in candidates) {
             if (entry.questionRemoved || entry.questionId?.let { it !in ordinary } == true) continue
             if (entry.authored?.revised?.let { it !in ordinary } == true) continue
-            if (entry.hasCollaborationSource()) continue
+            if (entry.requiresBoundMetadata()) continue
             ordinary.add(entry.id)
         }
         if (node.selectedId !in ordinary) return true
@@ -43,9 +44,16 @@ internal fun Conversation.requiresBoundMetadata(): Boolean {
     return false
 }
 
-private fun HistoryCandidate.hasCollaborationSource(): Boolean {
-    val source = inputOrigin
-    if (source is InputOrigin.Assignment || source is InputOrigin.Report || imported?.origin.isCollaboration()) return true
+private fun HistoryCandidate.requiresBoundMetadata(): Boolean {
+    // A required exit can be the only surviving question of a worker's final answer.
+    // Runtime describes its role, not its route. Only a recorded inbox opening is ordinary.
+    if (imported?.origin.requiresBoundMetadata()) return true
+    val input = originals.singleOrNull() as? HistoryInput
+    when (input?.origin) {
+        InputOrigin.Runtime -> return input.noticeSource != NoticeSource.INBOX
+        is InputOrigin.Assignment, is InputOrigin.Report -> return true
+        else -> Unit
+    }
     return calls.values.any { call ->
         val name = call.declaration.name
         call.declaration.executionScope != null &&
@@ -53,7 +61,9 @@ private fun HistoryCandidate.hasCollaborationSource(): Boolean {
     }
 }
 
-private fun UserOrigin?.isCollaboration() = this == UserOrigin.ASSIGNMENT || this == UserOrigin.REPORT
+// Projected and imported rows cannot prove which path delivered a runtime opening.
+private fun UserOrigin?.requiresBoundMetadata() =
+    this == UserOrigin.RUNTIME || this == UserOrigin.ASSIGNMENT || this == UserOrigin.REPORT
 
 /** Recheck the actual issuer and its acknowledgement, not just the original proposal prefix.
  * Other results may already have appended new turns. A missing acknowledgement stays unknown. */

@@ -59,6 +59,10 @@ data class ReportSource(
     val reason: me.rerere.ai.ui.AssistantStopReason,
 )
 
+/** How a runtime opening reached history, not a grant, receipt or user decision. */
+@Serializable
+enum class NoticeSource { INBOX, COLLABORATION }
+
 /** The opening input has its candidate's ID. Inside an answer this is a supplement or a runtime notice. */
 @Serializable
 @SerialName("input")
@@ -67,6 +71,10 @@ data class HistoryInput(
     val parts: List<UIMessagePart>,
     override val id: Uuid = Uuid.random(),
     override val at: Instant = Clock.System.now(),
+    // Old runtime openings have no source. Keep their encoded originals and versions unchanged.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val noticeSource: NoticeSource? = null,
 ) : HistoryOriginal {
     /** Origin is provenance, not a receipt. The same material can be edited or forked. */
     fun receiptIn(conversation: Uuid): InputOrigin? = when (val source = origin) {
@@ -77,6 +85,7 @@ data class HistoryInput(
 
     init {
         require(parts.isNotEmpty())
+        require(noticeSource == null || origin == InputOrigin.Runtime)
         require(parts.all { it.isMaterial() && (it is UIMessagePart.Notice) == (origin == InputOrigin.Runtime) })
     }
 }

@@ -6,6 +6,7 @@ import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
+import me.rerere.rikkahub.data.model.NoticeSource
 import me.rerere.rikkahub.data.model.PendingSupplement
 import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.rikkahub.data.model.retireOrphanedPending
@@ -690,8 +691,10 @@ internal class ConversationTurnCoordinator(
 
 internal fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>): Conversation = when {
     notices.isEmpty() -> this
-    else -> addCandidate(Uuid.random(), HistoryCandidate.input(HistoryInput(InputOrigin.Runtime, notices)))
-        .retireOrphanedPending()
+    else -> {
+        val input = HistoryInput(InputOrigin.Runtime, notices, noticeSource = NoticeSource.INBOX)
+        addCandidate(Uuid.random(), HistoryCandidate.input(input)).retireOrphanedPending()
+    }
 }
 
 /** The returned revision (or the withdrawn entry) acknowledges storage, not sending. */

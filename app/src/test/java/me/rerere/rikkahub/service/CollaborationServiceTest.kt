@@ -53,6 +53,8 @@ import me.rerere.rikkahub.data.datastore.createSettingsDataStore
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.HistoryCandidate
+import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.fork
@@ -589,6 +591,141 @@ class CollaborationServiceTest {
 
     @Test fun `report edit does not mint or replace delivery evidence`() = fixture { revisionCase(a) }
     @Test fun `order edit does not mint or replace acceptance evidence`() = fixture { revisionCase(b) }
+
+    private enum class Remove { NEITHER, PROGRESS, ORDER, BOTH }
+    private enum class History { CACHED, RELOADED, FORK, LEGACY_FORK }
+
+    private fun secondExit(
+        remove: Remove, history: History = History.CACHED, sameRoute: Boolean = false,
+    ) = fixture(metadata = true) {
+        store.update { it.copy(fastModelId = fast.id) }
+        val marker = "final-evidence-only-for-run-73"
+        script = { name, step -> when {
+            name == "alpha" && step == 1 -> assign("B")
+            name == "alpha" && step == 3 -> close
+            name == "beta" && step == 1 -> start
+            name == "beta" && step == 2 -> wait
+            name == "beta" && step == 4 -> read
+            else -> null
+        } }
+        answer = { name, step -> when {
+            name == "beta" && step == 3 -> "progress-not-final"
+            name == "beta" && step == 5 -> marker
+            else -> "unrelated"
+        } }
+        val fork = history == History.FORK || history == History.LEGACY_FORK
+        if (!fork) shell.startOrdinary(b)
+        allow()
+        send()
+        assertEquals(WorkPhase.WAITING, port.observe(a).first().work.single().phase)
+        assertTrue(service.observeRunningIds().first().isEmpty())
+        assertTrue(chat(a).collaborationHistory().reports.isEmpty())
+        shell.finish()
+        settle()
+        val director = chat(a)
+        val report = director.collaborationHistory().reports.single()
+        val nodes = chat(b).messageNodes
+        assertEquals(4, nodes.size)
+        val (order, progress, exit, result) = nodes.map { it.selectedId }
+        assertEquals(report.assignment.call, order)
+        assertEquals(exit, report.result?.opening)
+        assertEquals(result, report.result?.reply)
+        assertEquals(InputOrigin.Runtime, nodes[2].selectedCandidate?.inputOrigin)
+        assertEquals(exit, nodes[3].selectedCandidate?.questionId)
+        assertEquals(5, turns("beta").size)
+        assertTrue("exited with code 7" in turns("beta")[3].body)
+        assertTrue("private-build-log" in turns("beta")[4].body)
+        assertTrue(marker in turns("alpha").last().body)
+        assertTrue(turns("alpha").none { "progress-not-final" in it.body || "private-build-log" in it.body })
+        val closed = director.messageNodes.last().selectedCandidate!!.calls.values.single()
+        assertEquals(END_COLLABORATION, closed.declaration.name)
+        assertEquals(LocalResult.Outcome.SUCCESS, closed.result?.outcome)
+        assertFalse(port.observe(a).first().active)
+
+        suspend fun delete(id: Uuid) {
+            service.perform(b, ConversationAction.Delete(id, HistoryActionScopes(chat(b)).truncation))
+            settle()
+        }
+        if (remove == Remove.BOTH || remove == Remove.PROGRESS) delete(progress)
+        if (remove == Remove.BOTH || remove == Remove.ORDER) delete(order)
+        val subject = if (!fork) b else {
+            val copy = checkNotNull(chat(b).fork(result, emptySet()) { it }).copy(title = "")
+            // Rebuild only the test copy with the pre-fix input constructor. No sender
+            // record ever points to this fork; the local branch must suffice.
+            val branch = if (history != History.LEGACY_FORK) copy else copy.copy(messageNodes = copy.messageNodes.map { node ->
+                if (node.selectedId != exit) node else {
+                    val old = node.selectedCandidate!!.originals.single() as HistoryInput
+                    val legacy = HistoryInput(InputOrigin.Runtime, old.parts, old.id, old.at)
+                    node.copy(candidates = listOf(HistoryCandidate.input(legacy)))
+                }
+            })
+            db.repo.insertFork(b, branch)
+            shell.startOrdinary(branch.id)
+            branch.id
+        }
+        if (history != History.CACHED) {
+            service.cleanup().getOrThrow()
+            service.initialize(subject)
+        }
+        val before = chat(subject)
+        if (remove == Remove.BOTH) assertEquals(listOf(exit, result), before.messageNodes.map { it.selectedId })
+        assertFalse(before.turnAccess().canDirect)
+        assertFalse(ContextHistory(before).byId.getValue(exit).personalInput)
+        assertFalse(port.observe(subject).first().active)
+        assertTrue(auxiliary.isEmpty())
+        if (sameRoute) store.update { it.copy(fastModelId = models[1].id) }
+        shell.finishOrdinary()
+        settle()
+        assertEquals(4, turns("alpha").size)
+        val worker = turns("beta")
+        assertEquals(6, worker.size)
+        assertTrue("ordinary-job" in worker.last().body && marker in worker.last().body)
+        assertTrue(worker.all { it.host == "main.invalid" && ASSIGN_SESSION !in it.tools })
+        assertTrue(turns("gamma").isEmpty())
+        val saved = db.reopen(subject)
+        assertEquals(2, saved.messageNodes.count { it.selectedCandidate?.inputOrigin == InputOrigin.Runtime })
+        assertTrue(marker in saved.messageNodes.single { it.selectedId == result }.currentMessage.toText())
+        val receipts = if (remove == Remove.ORDER || remove == Remove.BOTH) 0 else 1
+        assertEquals(receipts, db.repo.assignmentReceipts(setOf(order)).size)
+        val issued = db.reopen(a).collaborationHistory()
+        assertEquals(1, issued.outgoing.size)
+        assertEquals(report, issued.reports.single())
+        val metadata = auxiliary.map { request ->
+            val kind = when {
+                "TITLE" in request.body -> "title"
+                "SUGGEST" in request.body -> "suggest"
+                else -> error("unexpected auxiliary request")
+            }
+            "$kind@${request.host}/${request.model}"
+        }.sorted()
+        val hits = auxiliary.count { marker in it.body }
+        println("second-exit $remove $history same=$sameRoute A/B=4/6 metadata=$metadata hits=$hits " +
+            "receipts=$receipts reports=${issued.reports.size} boundBefore=${before.requiresBoundMetadata()}")
+        val expected = if (sameRoute) listOf("suggest@main.invalid/beta", "title@main.invalid/beta") else emptyList()
+        assertEquals(expected, metadata)
+        assertEquals(expected.size, hits)
+        assertTrue(before.requiresBoundMetadata())
+    }
+
+    @Test fun `second exit with intact chain`() = secondExit(Remove.NEITHER)
+    @Test fun `second exit after deleting progress`() = secondExit(Remove.PROGRESS)
+    @Test fun `second exit after deleting order`() = secondExit(Remove.ORDER)
+    @Test fun `second exit after deleting both`() = secondExit(Remove.BOTH)
+    @Test fun `second exit after reloading retained result`() = secondExit(Remove.BOTH, History.RELOADED)
+    @Test fun `second exit with same target permits metadata`() = secondExit(Remove.BOTH, History.RELOADED, true)
+    @Test fun `second exit after forking retained result`() = secondExit(Remove.BOTH, History.FORK)
+    @Test fun `second exit with legacy runtime opening`() = secondExit(Remove.BOTH, History.LEGACY_FORK)
+
+    @Test fun `ordinary exit still uses the chosen fast provider`() = fixture(metadata = true) {
+        store.update { it.copy(fastModelId = fast.id) }
+        shell.startOrdinary(b)
+        shell.finishOrdinary()
+        settle()
+        assertTrue("ordinary-job" in turns("beta").single().body)
+        assertEquals(2, auxiliary.size)
+        assertTrue(auxiliary.all { it.host == "other.invalid" && "beta-final-result" in it.body })
+        assertFalse(db.reopen(b).requiresBoundMetadata())
+    }
 
     private suspend fun integrated(withdraw: Boolean) {
         val grant = port.confirm(port.prepare(a, mapOf("B" to b, "C" to c), "verify once then repair and stop", 3, 4))

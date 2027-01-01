@@ -22,26 +22,54 @@ internal class ControlledShell(private val readFirst: Boolean) : WorkspaceBackgr
     override fun outputSize() = log.size.toLong()
     override fun readOutput(offset: Long, maxBytes: Int) = log.copyOfRange(offset.toInt(), offset.toInt() + maxBytes)
 
+    // A second real handle, launched outside the collaboration executor. It must not
+    // publish its ordinary inbox event when the required build exits or is read.
+    private val ordinaryExit = CountDownLatch(1)
+    private val ordinaryPublished = CountDownLatch(1)
+    private val ordinary = object : WorkspaceBackgroundCommand {
+        override val logPath = "/tmp/test-ordinary.log"
+        override fun waitFor(): Int { ordinaryExit.await(); return 0 }
+        override fun kill() = ordinaryExit.countDown()
+        override fun outputSize() = 0L
+        override fun readOutput(offset: Long, maxBytes: Int) = byteArrayOf()
+    }
+    private var ordinaryId: String? = null
+
+    suspend fun startOrdinary(chat: Uuid) {
+        check(ordinaryId == null)
+        ordinaryId = manager.start(chat, "workspace", "ordinary-job", "").id
+    }
+
+    fun finishOrdinary() {
+        check(ordinaryId != null)
+        ordinaryExit.countDown()
+        check(ordinaryPublished.await(10, TimeUnit.SECONDS)) { "Ordinary exit not published" }
+    }
+
     val manager = BackgroundShellManager(
-        startCommand = { _, _, _, _, _ -> this },
+        startCommand = { _, command, _, _, _ -> if (command == "ordinary-job") ordinary else this },
         acquire = { _, _ -> },
-        release = { published.countDown() },
+        release = { task -> if (task == ordinaryId) ordinaryPublished.countDown() else published.countDown() },
         info = {},
-        title = { _, _ ->
-            rendering.countDown()
-            publish.await()
-            "build exited"
+        title = { task, _ ->
+            if (task.id != ordinaryId) {
+                rendering.countDown()
+                publish.await()
+            }
+            "command exited"
         },
     )
     lateinit var id: String
         private set
 
     fun finish() {
-        close()
+        exit.countDown()
+        publish.countDown()
         check(published.await(10, TimeUnit.SECONDS)) { "Exit not published" }
     }
 
     fun close() {
+        ordinaryExit.countDown()
         exit.countDown()
         publish.countDown()
     }

@@ -6,6 +6,7 @@ import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.NoticeSource
 import me.rerere.rikkahub.data.model.ReportSource
 import kotlin.uuid.Uuid
 
@@ -146,5 +147,7 @@ internal class CollaborationWake(
     /** A batch keeps its other tasks and its original place in line. */
     fun emptyAfterRemoving(task: ShellDependency): Boolean = remaining.remove(task) && remaining.isEmpty()
 
-    fun notice() = HistoryInput(InputOrigin.Runtime, tasks.map { it.inputPart() }, id)
+    fun notice() = HistoryInput(
+        InputOrigin.Runtime, tasks.map { it.inputPart() }, id, noticeSource = NoticeSource.COLLABORATION,
+    )
 }

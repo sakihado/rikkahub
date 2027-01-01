@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.NoticeSource
 import me.rerere.rikkahub.data.model.ReportSource
 import me.rerere.rikkahub.data.model.ResponseBlock
 import me.rerere.rikkahub.data.model.addCandidate
@@ -39,7 +40,9 @@ import me.rerere.rikkahub.service.asHistoryInput
 import me.rerere.rikkahub.service.collaborationHistory
 import me.rerere.rikkahub.service.attachmentUrls
 import me.rerere.rikkahub.service.diffRemovedReferences
+import me.rerere.rikkahub.service.requiresBoundMetadata
 import me.rerere.rikkahub.service.toolArchiveIds
+import me.rerere.rikkahub.service.turnAccess
 import me.rerere.rikkahub.service.unreferencedQueuedAttachmentUrls
 import me.rerere.rikkahub.ui.pages.debug.debugTextNode
 import org.junit.Assert.assertEquals
@@ -68,6 +71,34 @@ class OriginalHistoryTest {
 
     private fun isolated(test: suspend HistoryDatabase.() -> Unit) = runTest {
         HistoryDatabase().use { it.create(); it.test() }
+    }
+
+    @Test fun `identical runtime openings retain route constraints but no permissions after reopen`() = isolated {
+        val legacy = HistoryInput(InputOrigin.Runtime, listOf(UIMessagePart.Notice("exit", "same result")))
+        val node = Uuid.random()
+        val openings = listOf(legacy, legacy.copy(id = Uuid.random(), noticeSource = NoticeSource.COLLABORATION),
+            legacy.copy(id = Uuid.random(), noticeSource = NoticeSource.INBOX))
+        val chat = openings.fold(Conversation.ofId(Uuid.random())) { current, input ->
+            current.addCandidate(node, HistoryCandidate.input(input))
+        }
+        val oldBytes = legacy.encodedOriginal()
+        assertFalse("\"noticeSource\"" in oldBytes)
+        repo.insertConversation(chat)
+        val loaded = reopen(chat.id)
+        val first = loaded.original(OriginalRef(loaded.id, legacy.id, legacy.id, legacy.version()))
+        assertEquals(oldBytes, checkNotNull(first).encodedOriginal())
+        assertEquals(openings, loaded.answers.map { it.originals.single() })
+        for ((index, input) in openings.withIndex()) {
+            val branch = loaded.copy(messageNodes = listOf(loaded.messageNodes.single().copy(selectIndex = index)))
+            assertEquals(input.noticeSource != NoticeSource.INBOX, branch.requiresBoundMetadata())
+            assertFalse(branch.turnAccess(grantAtStart = Uuid.random()).canDirect)
+            assertFalse(ContextHistory(branch).byId.getValue(input.id).personalInput)
+            assertTrue(branch.collaborationHistory().localInputs.isEmpty())
+        }
+        // The visible opening is ordinary. A retained answer still cites its original question.
+        assertFalse(loaded.requiresBoundMetadata())
+        val retained = loaded.addCandidate(answerNode, HistoryCandidate.answer(openings[1].id))
+        assertTrue(retained.requiresBoundMetadata())
     }
 
     @Test fun `legacy reports remain readable but neither old edits nor copied fields prove receipt`() = isolated {
