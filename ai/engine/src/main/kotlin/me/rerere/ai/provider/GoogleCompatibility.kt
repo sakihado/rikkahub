@@ -37,11 +37,12 @@ class GoogleCompatibility internal constructor(setting: ProviderSetting.Google) 
 
     // A missing simulation override must not inherit the ordinary connection's opt-in, or
     // another profile's. The legacy mode only ever applied to ordinary generateContent.
-    val options = when (profile) {
-        ClientCompatProfile.ANTIGRAVITY -> setting.antigravityTools ?: conservative
-        ClientCompatProfile.DSH -> setting.dshTools ?: conservative
-        else -> setting.normalTools ?: legacyOptions(setting.builtInToolCompatMode)
+    val override = when (profile) {
+        ClientCompatProfile.ANTIGRAVITY -> setting.antigravityTools
+        ClientCompatProfile.DSH -> setting.dshTools
+        else -> setting.normalTools
     }
+    val options = override ?: if (simulated) conservative else legacyOptions(setting.builtInToolCompatMode)
 
     private fun legacyOptions(mode: GoogleBuiltInToolCompatMode): GoogleToolOptions = when {
         protocol == ProviderProtocol.GOOGLE_INTERACTIONS -> native
@@ -70,3 +71,11 @@ class GoogleCompatibility internal constructor(setting: ProviderSetting.Google) 
         }
     }
 }
+
+/** Edit just this profile. Reset restores the legacy protocol-specific default, not a hardcoded policy. */
+fun ProviderSetting.Google.withToolOptions(options: GoogleToolOptions?): ProviderSetting.Google =
+    when (effectiveClientCompat) {
+        ClientCompatProfile.ANTIGRAVITY -> copy(antigravityTools = options)
+        ClientCompatProfile.DSH -> copy(dshTools = options)
+        else -> copy(normalTools = options)
+    }

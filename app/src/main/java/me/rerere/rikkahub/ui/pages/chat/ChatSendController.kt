@@ -4,15 +4,18 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.AcpConfig
+import me.rerere.rikkahub.service.ConversationAction
 import kotlin.uuid.Uuid
 
 internal enum class ChatSubmitMode {
     SEND,
+    SEARCH_ONLY,
     APPEND_ONLY,
 }
 
 internal enum class ChatSendRejection {
     EMPTY_INPUT,
+    INVALID_SEARCH_INPUT,
     MISSING_MODEL,
     ACP_NON_TEXT_UNSUPPORTED,
     ACP_NEEDS_RESET,
@@ -21,7 +24,9 @@ internal enum class ChatSendRejection {
 internal sealed interface ChatSendDecision {
     data object CancelGeneration : ChatSendDecision
     data class EditMessage(val messageId: Uuid, val parts: List<UIMessagePart>) : ChatSendDecision
-    data class SendMessage(val parts: List<UIMessagePart>, val answer: Boolean) : ChatSendDecision
+    data class SendMessage(val parts: List<UIMessagePart>, val answer: Boolean, val searchOnly: Boolean = false) : ChatSendDecision {
+        fun action() = ConversationAction.Send(parts, answer, searchOnly = searchOnly)
+    }
     data class Rejected(val reason: ChatSendRejection) : ChatSendDecision
 }
 
@@ -39,6 +44,9 @@ internal object ChatSendController {
         acp: AcpConfig?,
     ): ChatSendDecision {
         val empty = contents.isEmptyInputMessage()
+        if (mode == ChatSubmitMode.SEARCH_ONLY && (empty || editingMessageId != null || acp != null)) {
+            return ChatSendDecision.Rejected(ChatSendRejection.INVALID_SEARCH_INPUT)
+        }
         if (loading && empty && editingMessageId == null) {
             return ChatSendDecision.CancelGeneration
         }
@@ -69,6 +77,7 @@ internal object ChatSendController {
         return ChatSendDecision.SendMessage(
             parts = contents,
             answer = true,
+            searchOnly = mode == ChatSubmitMode.SEARCH_ONLY,
         )
     }
 }

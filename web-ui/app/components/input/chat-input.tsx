@@ -21,7 +21,7 @@ import { useConversationOptions } from "~/hooks/use-current-model";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { ModelList } from "~/components/input/model-list";
 import { ReasoningPickerButton } from "~/components/input/reasoning-picker";
-import { SearchPickerButton } from "~/components/input/search-picker";
+import { SearchHint, SearchPickerButton } from "~/components/input/search-picker";
 import { McpPickerButton } from "~/components/input/mcp-picker";
 import { QuickMessagePicker } from "~/components/input/quick-message-picker";
 import { useSettingsStore } from "~/stores";
@@ -51,7 +51,7 @@ export interface ChatInputProps {
   onAddParts: (parts: UIMessagePart[]) => void;
   shouldDeleteFileOnRemove?: (part: UIMessagePart) => boolean;
   onRemovePart: (index: number, part: UIMessagePart) => Promise<void> | void;
-  onSend: () => Promise<void> | void;
+  onSend: (searchOnly: boolean) => Promise<void> | void;
   onStop?: () => Promise<void> | void;
   onCancelEdit?: () => void;
   onSuggestionClick?: (suggestion: string) => void;
@@ -308,7 +308,7 @@ function ChatInputInner({
     [onAddParts, ready, t],
   );
 
-  const handlePrimaryAction = React.useCallback(async () => {
+  const handlePrimaryAction = React.useCallback(async (searchOnly = false) => {
     if (actionDisabled) {
       return;
     }
@@ -323,7 +323,7 @@ function ChatInputInner({
       }
 
       if (canSend) {
-        await onSend();
+        await onSend(searchOnly);
       }
     } catch (submitError) {
       const message =
@@ -518,6 +518,23 @@ function ChatInputInner({
               {t("chat.drop_to_upload")}
             </div>
           ) : null}
+          {options?.runningSearch && options.runningSearch.delivery !== "OFF" && (
+            <SearchHint plan={options.runningSearch} running />
+          )}
+          {!isEditing && options?.nextSearch?.delivery === "KEEP_FUNCTIONS" && (
+            <div className="flex items-center justify-between gap-2 px-1 text-xs">
+              {t("search.keep")}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!canSend || actionDisabled}
+                onClick={() => void handlePrimaryAction(true)}
+              >
+                {t("search.only_send")}
+              </Button>
+            </div>
+          )}
           {isEditing ? (
             <div className="flex items-center justify-between rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
               <span className="text-primary">{t("chat.editing_tip")}</span>

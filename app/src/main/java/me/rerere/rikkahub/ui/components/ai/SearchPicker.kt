@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.ButtonGroupDefaults
@@ -51,6 +53,9 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.compose.ui.util.fastForEachIndexed
 import me.rerere.rikkahub.data.model.SearchMode
 import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.data.ai.SearchDelivery
+import me.rerere.rikkahub.service.SearchPlan
+import me.rerere.rikkahub.service.searchPlan
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.AiSearch02
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -65,12 +70,41 @@ import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.pages.setting.SearchAbilityTagLine
 
+@Composable
+internal fun SearchPlan.description(): String {
+    val detail = stringResource(when (delivery) {
+        SearchDelivery.OFF -> R.string.search_picker_status_off
+        SearchDelivery.EXTERNAL -> R.string.search_picker_local_description
+        SearchDelivery.NATIVE -> R.string.search_picker_model_description
+        SearchDelivery.MIXED -> R.string.google_mix_detail
+        SearchDelivery.SEPARATE -> R.string.google_separate_detail
+        SearchDelivery.SEARCH_ONLY -> R.string.search_only_detail
+        SearchDelivery.KEEP_FUNCTIONS -> R.string.search_keep_detail
+        SearchDelivery.UNSUPPORTED -> R.string.search_unsupported
+        SearchDelivery.NEEDS_FUNCTIONS -> R.string.search_needs_functions
+        SearchDelivery.SERVICE_UNAVAILABLE -> R.string.search_missing_service
+    })
+    return if (suppressed.isEmpty()) detail else detail + " · " +
+        stringResource(R.string.search_suppressed, suppressed.joinToString())
+}
+
+@Composable
+internal fun SearchOnlyAction(enabled: Boolean, send: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.search_keep), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        androidx.compose.material3.TextButton(enabled = enabled, onClick = send) {
+            Text(stringResource(R.string.search_only_send))
+        }
+    }
+}
+
 private val modeShapes = SearchMode.entries.map { it.shape() }
 
 // 联网搜索页，作为子页面嵌在加号 sheet 里
 @Composable
 internal fun SearchPickerPage(
     options: ConversationOptions,
+    running: SearchPlan?,
     settings: Settings,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onSelectProvider: () -> Unit,
@@ -92,6 +126,7 @@ internal fun SearchPickerPage(
         )
         SearchPicker(
             options = options,
+            running = running,
             settings = settings,
             onUpdateSearchMode = onUpdateSearchMode,
             onSelectProvider = onSelectProvider,
@@ -103,6 +138,7 @@ internal fun SearchPickerPage(
 @Composable
 private fun SearchPicker(
     options: ConversationOptions,
+    running: SearchPlan?,
     settings: Settings,
     onUpdateSearchMode: (SearchMode) -> Unit,
     onSelectProvider: () -> Unit,
@@ -123,6 +159,7 @@ private fun SearchPicker(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 8.dp)
             .padding(bottom = 16.dp),
     ) {
@@ -131,11 +168,7 @@ private fun SearchPicker(
         PickerValueHeader(
             title = null,
             value = currentMode,
-            hint = options.exposed.searchUnavailable ?: when (currentMode) {
-                SearchMode.OFF -> stringResource(R.string.search_picker_off_description)
-                SearchMode.EXTERNAL -> stringResource(R.string.search_picker_local_description)
-                SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_description)
-            },
+            hint = stringResource(R.string.search_saved),
             modifier = Modifier.padding(bottom = 16.dp),
             label = {
                 when (it) {
@@ -161,6 +194,15 @@ private fun SearchPicker(
                 },
             )
         }
+
+        running?.let {
+            Text(stringResource(R.string.search_running, it.description()), style = MaterialTheme.typography.bodySmall)
+        }
+        Text(
+            stringResource(R.string.search_next, options.resolution.searchPlan().description()),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
 
         // 连接式按钮组，选中项更宽并带图标
         Row(

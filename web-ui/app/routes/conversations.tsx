@@ -394,7 +394,7 @@ function useDraftInputController({
   const currentKey = React.useRef(draftKey);
   React.useEffect(() => { currentKey.current = draftKey; }, [draftKey]);
   const sending = React.useRef(new Set<string>());
-  const handleSubmit = React.useCallback(async () => {
+  const handleSubmit = React.useCallback(async (searchOnly: boolean) => {
     if (!draftKey || editKey || sending.current.has(draftKey)) return;
     const store = useChatInputStore.getState();
     const sent = store.drafts[draftKey];
@@ -404,7 +404,7 @@ function useDraftInputController({
     try {
       // The draft SSE handshake has already resolved the role/project. Never resend current filters.
       const { status } = await api.post<{ status: "accepted" | "queued_paused" }>(
-        `conversations/${draftKey}/messages`, { parts },
+        `conversations/${draftKey}/messages`, { parts, searchOnly },
       );
       store.clearDraft(draftKey, sent);
       if (status === "queued_paused") toast.info(i18n.t("page:conversations.queued_paused"));
@@ -810,9 +810,9 @@ function ConversationsPageInner() {
     [activeId, editingSession, handleCancelEdit, handleInputTextChange],
   );
 
-  const handleSend = React.useCallback(async () => {
+  const handleSend = React.useCallback(async (searchOnly: boolean) => {
     if (!editingSession) {
-      await handleSubmit();
+      await handleSubmit(searchOnly);
       return;
     }
 

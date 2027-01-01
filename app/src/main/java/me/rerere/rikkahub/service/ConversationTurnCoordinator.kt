@@ -647,6 +647,7 @@ internal class ConversationTurnCoordinator(
                 senderName = senderName,
                 resumeTarget = turn.resumeTarget(executors.tools),
                 reasoning = turn.options?.reasoning,
+                search = turn.options?.resolution?.searchPlan(),
                 onDurableStep = maintenance::onDurableStep,
                 onCompleted = { committed ->
                     postTurnCoordinator.onTurnCompleted(

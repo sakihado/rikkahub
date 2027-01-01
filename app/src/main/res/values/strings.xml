@@ -1833,6 +1833,30 @@
   <string name="context_message_trim_tools">Trim this message’s tool results</string>
 
   <!-- Google Provider compatibility -->
+  <string name="google_protocol">Saved: %1$s · Effective: %2$s</string>
+  <string name="google_profile">Changes apply only to this profile. Turn off emulation to restore: %1$s.</string>
+  <string name="google_mix_warning">Advanced: mix only on compatible connections. Requests or follow-up steps may fail.</string>
+  <string name="google_exclusive">Exclusive</string>
+  <string name="google_separate">Separate</string>
+  <string name="google_mix">Mix (adv.)</string>
+  <string name="google_exclusive_detail">Chat normally includes functions. Regular sends keep them without model search. Use the composer to send one search-only message.</string>
+  <string name="google_separate_detail">With functions, search calls send extra requests to the same model and connection and may cost more. Other built-ins are not proxied.</string>
+  <string name="google_mix_detail">Native search and functions together. Incompatible connections may reject requests.</string>
+  <string name="google_reset_profile">Reset this profile</string>
+  <string name="google_encoding">Mixed tool fields (encoding only)</string>
+  <string name="search_invalid_input">Enter a new message to search.</string>
+  <string name="search_only_tag">[Search only] </string>
+  <string name="search_only_send">Send search only</string>
+  <string name="search_keep">Regular send keeps functions, no model search</string>
+  <string name="search_saved">Saved choice · Availability does not mean search ran</string>
+  <string name="search_next">Next: %1$s</string>
+  <string name="search_running">Current: %1$s</string>
+  <string name="search_suppressed">Not offered with this combination: %1$s</string>
+  <string name="search_only_detail">Model search only, all functions paused</string>
+  <string name="search_keep_detail">Functions only. To pause all functions for one message, use Send search only in the composer.</string>
+  <string name="search_unsupported">Model or protocol does not support native search</string>
+  <string name="search_needs_functions">External search requires functions</string>
+  <string name="search_missing_service">Selected search service unavailable</string>
   <string name="setting_provider_google_builtin_tool_compat">Built-in &amp; function tools</string>
   <string name="setting_provider_google_builtin_tool_compat_standard">Standard</string>
   <string name="setting_provider_google_builtin_tool_compat_snake_case">snake_case</string>
@@ -2093,8 +2117,8 @@
   <string name="setting_provider_client_compat_openai_dsh_desc">Emulate DeepSeek Harness client attribution without altering request bodies; works with both Chat Completions and Responses API.</string>
   <string name="setting_provider_client_compat_claude_code_desc">Emulate Claude Code CLI headers, session metadata and identity system prompt preamble; use explicit cache breakpoints only without top-level automatic cache parameters.</string>
   <string name="setting_provider_client_compat_claude_dsh_desc">Emulate DeepSeek Harness client attribution; use explicit cache breakpoints only without top-level automatic cache parameters.</string>
-  <string name="setting_provider_client_compat_antigravity_desc">Emulate Google Antigravity Hub client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
-  <string name="setting_provider_client_compat_google_dsh_desc">Emulate DeepSeek Harness client attribution; use generateContent without mixing built-in tools when function tools are active. Restores prior settings when turned off.</string>
+  <string name="setting_provider_client_compat_antigravity_desc">Fix client identity to Google Antigravity Hub and use generateContent. No mixed tools by default. Saved settings are retained.</string>
+  <string name="setting_provider_client_compat_google_dsh_desc">Fix client identity to DeepSeek Harness and use generateContent. No mixed tools by default. Saved settings are retained.</string>
   <string name="workspace_detail_create_folder">New folder</string>
   <string name="workspace_detail_folder_name">Folder name</string>
   <string name="workspace_detail_import_result">Import result</string>

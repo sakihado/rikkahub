@@ -1819,6 +1819,30 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="context_message_trim_tools">裁剪本条工具结果</string>
 
   <!-- Google 提供商兼容设置 -->
+  <string name="google_protocol">保存的协议：%1$s · 生效：%2$s</string>
+  <string name="google_profile">仅调整当前模拟模式，互不继承。关闭模拟后恢复：%1$s。</string>
+  <string name="google_mix_warning">原生混用是高级选项，仅推荐在已确认支持的连接上使用，否则可能请求失败或无法续接。</string>
+  <string name="google_exclusive">手动互斥</string>
+  <string name="google_separate">分离请求</string>
+  <string name="google_mix">原生混用</string>
+  <string name="google_exclusive_detail">聊天通常带有常驻函数。互斥时普通发送保留函数，不提供模型搜索；可在输入栏单独发送一条仅搜索消息。</string>
+  <string name="google_separate_detail">有函数时按需向同一连接、同一模型另发搜索请求，可能增加费用。不代理其他内置工具。</string>
+  <string name="google_mix_detail">原生搜索和函数可在同一请求中提供；不兼容的连接可能拒绝请求。</string>
+  <string name="google_reset_profile">撤销当前模式覆盖</string>
+  <string name="google_encoding">混用字段格式（仅影响编码）</string>
+  <string name="search_invalid_input">请在普通输入栏填写要搜索的内容</string>
+  <string name="search_only_tag">[仅搜索] </string>
+  <string name="search_only_send">仅搜索发送此条</string>
+  <string name="search_keep">普通发送保留函数，不提供模型搜索</string>
+  <string name="search_saved">会话选择 · 以下为可用方式，不代表已执行</string>
+  <string name="search_next">下轮：%1$s</string>
+  <string name="search_running">本轮：%1$s</string>
+  <string name="search_suppressed">本组合不提供：%1$s</string>
+  <string name="search_only_detail">仅模型搜索，暂停所有函数</string>
+  <string name="search_keep_detail">保留函数，不提供模型搜索。可在输入栏仅搜索发送此条，暂停所有函数。</string>
+  <string name="search_unsupported">当前模型或协议不支持内置搜索</string>
+  <string name="search_needs_functions">外部搜索需要函数工具</string>
+  <string name="search_missing_service">所选搜索服务不可用</string>
   <string name="setting_provider_google_builtin_tool_compat">内置工具与函数工具兼容</string>
   <string name="setting_provider_google_builtin_tool_compat_standard">标准</string>
   <string name="setting_provider_google_builtin_tool_compat_snake_case">snake_case</string>
@@ -2095,8 +2119,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_provider_client_compat_openai_dsh_desc">模拟 DeepSeek Harness 客户端标识，不改变协议请求体，可自由切换 Chat Completions 或 Responses API。</string>
   <string name="setting_provider_client_compat_claude_code_desc">模拟 Claude Code CLI 请求头、会话元数据与身份提示词前缀；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。</string>
   <string name="setting_provider_client_compat_claude_dsh_desc">模拟 DeepSeek Harness 客户端标识；开启缓存时仅使用显式断点，不发送顶层自动缓存参数。</string>
-  <string name="setting_provider_client_compat_antigravity_desc">模拟 Google Antigravity Hub 客户端标识；固定使用 generateContent，有函数工具时不混用内置工具。关闭后恢复原协议与工具配置。</string>
-  <string name="setting_provider_client_compat_google_dsh_desc">模拟 DeepSeek Harness 客户端标识；固定使用 generateContent，有函数工具时不混用内置工具。关闭后恢复原协议与工具配置。</string>
+  <string name="setting_provider_client_compat_antigravity_desc">固定 Google Antigravity Hub 客户端标识和 generateContent 协议。默认不混用内置与函数工具，原设置保留。</string>
+  <string name="setting_provider_client_compat_google_dsh_desc">固定 DeepSeek Harness 客户端标识和 generateContent 协议。默认不混用内置与函数工具，原设置保留。</string>
   <string name="workspace_detail_create_folder">新建文件夹</string>
   <string name="workspace_detail_folder_name">文件夹名称</string>
   <string name="workspace_detail_import_result">导入结果</string>

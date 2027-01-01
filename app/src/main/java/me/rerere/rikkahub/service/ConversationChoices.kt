@@ -148,8 +148,8 @@ class PresetPreview internal constructor(
 ) {
     enum class Prompt { KEEP_OVERRIDE, USE_TEMPLATE, KEEP_INACTIVE }
 
-    data class Impact(val searchUnavailable: String?, val memoryAuthorized: Boolean, val historyAuthorized: Boolean)
-    val searchUnavailable get() = impact.searchUnavailable
+    data class Impact(val plan: SearchPlan, val memoryAuthorized: Boolean, val historyAuthorized: Boolean)
+    val searchUnavailable get() = impact.plan.delivery.restriction
 
     internal fun commit(settings: Settings, current: Conversation): Conversation =
         checkNotNull(confirm(settings, current)) { "预览已过期，请重新确认" }
@@ -158,7 +158,7 @@ class PresetPreview internal constructor(
 private fun Conversation.presetImpact(settings: Settings): PresetPreview.Impact {
     val resources = settings.localResources(this, includeLegacyMemory = false)
     return PresetPreview.Impact(
-        searchUnavailable = checkNotNull(config).chatTools(resources).searchUnavailable,
+        plan = checkNotNull(config).chatTools(resources).searchPlan(),
         memoryAuthorized = resources.access.memoryId != null,
         historyAuthorized = resources.access.historyScope != null,
     )

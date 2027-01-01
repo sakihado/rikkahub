@@ -59,6 +59,12 @@ export interface ReasoningOptions {
   protected: boolean;
 }
 
+export interface SearchPlan {
+  delivery: "OFF" | "EXTERNAL" | "NATIVE" | "MIXED" | "SEPARATE" | "SEARCH_ONLY"
+    | "KEEP_FUNCTIONS" | "UNSUPPORTED" | "NEEDS_FUNCTIONS" | "SERVICE_UNAVAILABLE";
+  suppressed: string[];
+}
+
 /** Remote allowlist of PublicOptions; never accept a provider definition from this endpoint. */
 export interface ConversationOptions {
   selected: ConversationConfig;
@@ -70,6 +76,8 @@ export interface ConversationOptions {
   builtInSearch: boolean;
   externalSearch: boolean;
   searchUnavailable?: string | null;
+  nextSearch: SearchPlan;
+  runningSearch?: SearchPlan | null;
   exposedServers: string[];
   availableModels: string[];
   nextReasoning?: ReasoningOptions | null;

@@ -200,6 +200,7 @@ internal fun ChatControlSheet(
                 ControlSheetPage.SEARCH -> options?.let { current ->
                     SearchPickerPage(
                         options = current,
+                        running = execution?.search,
                         settings = settings,
                         onUpdateSearchMode = onUpdateSearchMode,
                         onSelectProvider = { page = ControlSheetPage.SEARCH_PROVIDER },
@@ -418,9 +419,7 @@ internal fun PresetPickerPage(
                         SearchMode.BUILT_IN -> R.string.chat_preset_search_builtin
                     })
                     Text(stringResource(R.string.chat_page_preset_tools, plan.tools.size, search, plan.servers.size, plan.skills.size))
-                    plan.searchUnavailable?.let { reason ->
-                        Text(reason, color = MaterialTheme.colorScheme.error)
-                    }
+                    Text(plan.impact.plan.description())
                     TextButton(onClick = {
                         preview = null
                         onPreset(ConversationAction.ApplyPreset(plan)) { onBack() }

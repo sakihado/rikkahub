@@ -37,6 +37,7 @@ import me.rerere.rikkahub.data.model.replyNode
 @Serializable
 data class SendMessageRequest(
     val parts: List<UIMessagePart>,
+    val searchOnly: Boolean = false,
     // Used only on creation, never when sending to existing history.
     val assistantId: String? = null,
     val folderId: String? = null,

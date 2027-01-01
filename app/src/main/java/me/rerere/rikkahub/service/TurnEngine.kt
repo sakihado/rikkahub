@@ -109,6 +109,7 @@ internal class PreparedTurn(
     val onCompleted: suspend (Conversation) -> Unit = {},
     val approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
     val diagnostic: Boolean = false,
+    val search: SearchPlan? = null,
 )
 
 internal interface TurnApprovalHandler {
@@ -273,7 +274,7 @@ internal class TurnEngine(
                     val original = if (conversation.config?.acp == null) {
                         val site = session.reserveOriginal(reply, target.continuedMessageId,
                             checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null,
-                            prepared.reasoning, prepared.diagnostic)
+                            prepared.reasoning, prepared.diagnostic, prepared.search)
                         session.flush(ConversationWriteReason.CHECKPOINT, { session.currentOriginal(reply) })
                         object : AgentExecution {
                             override val start = site.run

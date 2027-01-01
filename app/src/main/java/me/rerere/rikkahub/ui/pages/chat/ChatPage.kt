@@ -287,11 +287,12 @@ private fun ChatPageContent(
 
             is ChatSendDecision.SendMessage -> {
                 chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                vm.handleMessageSend(content = decision.parts, answer = decision.answer)
+                vm.handleMessageSend(decision.action())
             }
 
             is ChatSendDecision.Rejected -> when (decision.reason) {
                 ChatSendRejection.EMPTY_INPUT -> Unit
+                ChatSendRejection.INVALID_SEARCH_INPUT -> toaster.show(context.getString(R.string.search_invalid_input), type = ToastType.Error)
                 ChatSendRejection.MISSING_MODEL ->
                     toaster.show(conversation.config?.localProblem ?: context.getString(R.string.chat_send_select_model_first), type = ToastType.Error)
                 ChatSendRejection.ACP_NON_TEXT_UNSUPPORTED ->
@@ -361,9 +362,11 @@ private fun ChatPageContent(
                             else R.string.chat_acp_status_active,
                         )
                     }
-                    val nextReasoning by vm.nextReasoning.collectAsStateWithLifecycle()
+                    val nextRequest by vm.nextRequest.collectAsStateWithLifecycle()
                     ChatInput(
-                        reasoning = nextReasoning,
+                        reasoning = nextRequest?.first,
+                        search = nextRequest?.second,
+                        onSearchOnly = { submitInput(ChatSubmitMode.SEARCH_ONLY) },
                         contextPolicy = conversation.contextState.policy,
                         onUsage = { showUsage = true },
                         onUpdateContextPolicy = vm::updateContextPolicy,

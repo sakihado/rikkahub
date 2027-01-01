@@ -53,6 +53,8 @@ import me.rerere.rikkahub.service.DebugGrantTarget
 import me.rerere.rikkahub.service.ChatControls
 import me.rerere.rikkahub.service.CollaborationProposal
 import me.rerere.rikkahub.service.ReceiptQuery
+import me.rerere.rikkahub.service.chatTools
+import me.rerere.rikkahub.service.searchPlan
 import me.rerere.rikkahub.service.nextReasoning
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.service.acp.AcpPermission
@@ -265,8 +267,10 @@ class ChatVM internal constructor(
         settings.getAssistantOf(conversation)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, settings.value.getAssistantOf(conversation.value))
 
-    internal val nextReasoning = combine(settings, configuredConversation) { settings, chat ->
-        if (chat.config == null) null else chat.nextReasoning(settings.localResources(chat, includeLegacyMemory = false))
+    internal val nextRequest = combine(settings, configuredConversation) { settings, chat ->
+        val config = chat.config ?: return@combine null
+        val resources = settings.localResources(chat, includeLegacyMemory = false)
+        chat.nextReasoning(resources) to config.chatTools(resources).searchPlan()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, 0), null)
 
     // 当前模型
@@ -366,11 +370,11 @@ class ChatVM internal constructor(
     }
 
     private var sending = false
-    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
-        if (sending || content.isEmptyInputMessage()) return
+    internal fun handleMessageSend(action: ConversationAction.Send) {
+        if (sending || action.parts.isEmptyInputMessage()) return
         val original = inputState.getContents()
         sending = true
-        queueCommand(ConversationAction.Send(content, answer)) { saved ->
+        queueCommand(action) { saved ->
             sending = false
             if (saved) {
                 analytics.logEvent("ai_send_message", null)

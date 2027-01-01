@@ -2,6 +2,9 @@ package me.rerere.rikkahub.service
 
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.BuiltInTools
+import me.rerere.rikkahub.data.ai.SearchDelivery
+import me.rerere.rikkahub.data.ai.ToolResolution
 import me.rerere.ai.provider.ReasoningOptions
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.SearchMode
@@ -43,6 +46,18 @@ internal fun publicSelection(config: ConversationConfig) = PublicSelection(
     config.quickMessages.mapTo(linkedSetOf()) { it.toString() }, config.searchService?.toString(),
 )
 
+/** Only the offered method and fixed names of omitted built-ins, not protocol or client identity. */
+@Serializable
+data class SearchPlan(val delivery: SearchDelivery, val suppressed: Set<String>)
+
+internal fun ToolResolution.searchPlan() = SearchPlan(delivery, suppressed.mapTo(linkedSetOf()) {
+    when (it) {
+        BuiltInTools.UrlContext -> "URL Context"
+        BuiltInTools.ImageGeneration -> "Image generation"
+        BuiltInTools.Search -> "Search"
+    }
+})
+
 /** Remote clients cannot grant host access, change roles or inspect private workspace/skill state. */
 @Serializable
 internal data class PublicOptions(
@@ -59,6 +74,8 @@ internal data class PublicOptions(
     val availableModels: Set<String>,
     val nextReasoning: PublicReasoning?,
     val runningReasoning: PublicReasoning?,
+    val nextSearch: SearchPlan,
+    val runningSearch: SearchPlan?,
 )
 
 internal fun ConversationOptions.publicOptions(execution: RunningExecution? = null) = PublicOptions(
@@ -73,4 +90,5 @@ internal fun ConversationOptions.publicOptions(execution: RunningExecution? = nu
     exposed.search == SearchMode.BUILT_IN, exposed.search == SearchMode.EXTERNAL, exposed.searchUnavailable,
     exposed.servers.keys.mapTo(linkedSetOf()) { it.toString() }, availableModels.mapTo(linkedSetOf()) { it.toString() },
     reasoning?.publicReasoning(), execution?.reasoning?.publicReasoning(),
+    resolution.searchPlan(), execution?.search,
 )

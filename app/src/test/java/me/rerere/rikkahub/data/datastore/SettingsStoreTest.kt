@@ -23,6 +23,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.GoogleToolEncoding
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.ai.provider.GoogleToolPolicy
+import me.rerere.ai.provider.withToolOptions
+import me.rerere.rikkahub.data.sync.BackupManager
+import me.rerere.rikkahub.data.sync.PendingRestore
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.OAuthCredential
 import me.rerere.ai.provider.ProviderSetting
@@ -294,6 +302,45 @@ class SettingsStoreTest {
         store.update { it.copy(assistants = emptyList()) }
 
         assertEquals(DEFAULT_ASSISTANTS.map { it.id }, store.settingsFlow.value.assistants.map { it.id })
+    }
+
+    @Test fun `old google mode and explicit profile edits survive disk and staged backup restore`() = runBlocking {
+        val old = """[{"type":"google","name":"legacy","gatewayCompatibility":true,"builtInToolCompatMode":"snake_case"}]"""
+        val original = open()
+        original.store.awaitLoaded()
+        original.disk.edit { it[SettingsStore.PROVIDERS] = old }
+        val legacy = reopened().providers.single() as ProviderSetting.Google
+        assertEquals(ClientCompatProfile.ANTIGRAVITY, legacy.compatibility.profile)
+        assertEquals(GoogleToolPolicy.MANUAL_EXCLUSIVE, legacy.compatibility.options.policy)
+        val mixed = GoogleToolOptions(GoogleToolPolicy.NATIVE_MIXED)
+        val separate = GoogleToolOptions(GoogleToolPolicy.SEPARATE_REQUEST)
+        val dsh = legacy.withToolOptions(mixed).copy(clientCompat = ClientCompatProfile.DSH, gatewayCompatibility = false)
+        assertEquals(GoogleToolPolicy.MANUAL_EXCLUSIVE, dsh.compatibility.options.policy)
+        val edited = dsh.withToolOptions(separate)
+        val model = Model("wire", providerOverwrite = edited)
+        val normal = edited.copy(clientCompat = null, models = listOf(model))
+        open().store.update { it.copy(providers = listOf(normal)) }
+        val saved = reopened()
+        val restore = PendingRestore(temp.newFolder("staging"), File(temp.root, "db"), temp.root)
+        val staging = restore.createStagingDirectory()
+        File(staging, "settings.json").writeText(JsonInstant.encodeToString(saved))
+        BackupManager.stageSettings(staging, JsonInstant)
+        restore.publish(staging)
+        val blank = open()
+        blank.store.update { it.copy(providers = emptyList()) }
+        assertTrue(restore.apply { raw ->
+            blank.disk.edit { it.putSettings(JsonInstant.decodeFromString<Settings>(raw).normalized()) }
+        })
+        assertFalse(restore.apply { error("already restored") })
+        for (read in listOf(saved, reopened())) {
+            val owner = read.providers.single() as ProviderSetting.Google
+            assertEquals(mixed.copy(encoding = GoogleToolEncoding.SNAKE_CASE), owner.compatibility.options)
+            val actual = owner.models.single().providerOverwrite as ProviderSetting.Google
+            assertEquals(separate, actual.compatibility.options)
+            assertEquals(mixed, actual.copy(clientCompat = ClientCompatProfile.ANTIGRAVITY).compatibility.options)
+            assertEquals(GoogleToolPolicy.MANUAL_EXCLUSIVE, actual.withToolOptions(null).compatibility.options.policy)
+            assertEquals(owner.compatibility.options, actual.copy(clientCompat = null).compatibility.options)
+        }
     }
 
     @Test

@@ -255,13 +255,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/messages - Send a message
         post("/{id}/messages") {
             val uuid = call.parameters["id"].toUuid("conversation id")
-            val request = call.receive<SendMessageRequest>()
-            if (request.parts.any { it is UIMessagePart.Tool }) throw BadRequestException("Tool calls are not user input")
-            val folderId = request.folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id")
-
-            val result = chatService.perform(uuid, ConversationAction.Send(
-                request.parts, assistantId = request.assistantId?.toUuid("assistant id"), projectId = folderId,
-            ))
+            val result = chatService.perform(uuid, call.receive<SendMessageRequest>().sendAction())
             call.respond(HttpStatusCode.Accepted, mapOf("status" to result.queue.webSendStatus()))
         }
 
@@ -478,4 +472,12 @@ internal fun UIMessage.restoreWebParts(edited: List<UIMessagePart>): List<UIMess
         if (original.publicPart() != part) throw BadRequestException("Retained part changed")
         original
     }
+}
+
+internal fun SendMessageRequest.sendAction(): ConversationAction.Send {
+    if (parts.any { it is UIMessagePart.Tool }) throw BadRequestException("Tool calls are not user input")
+    return ConversationAction.Send(
+        parts, assistantId = assistantId?.toUuid("assistant id"),
+        projectId = folderId?.takeIf { it.isNotBlank() }?.toUuid("folder id"), searchOnly = searchOnly,
+    )
 }

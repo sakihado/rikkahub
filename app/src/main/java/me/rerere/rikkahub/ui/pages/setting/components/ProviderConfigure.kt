@@ -34,7 +34,10 @@ import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.ClientCompatRegistry
-import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
+import me.rerere.ai.provider.GoogleToolEncoding
+import me.rerere.ai.provider.GoogleToolPolicy
+import me.rerere.ai.provider.ProviderProtocol
+import me.rerere.ai.provider.withToolOptions
 import me.rerere.ai.provider.GoogleCrossChannelThoughtPolicy
 import me.rerere.ai.provider.GoogleVisualBookMode
 import me.rerere.ai.provider.GoogleVisualTextPdfResolution
@@ -916,38 +919,63 @@ private fun ProviderConfigureGoogle(
     }
 
     CardGroup {
-        if (!compatibility.simulated) {
+        val tools = compatibility.options
+        val interactions = compatibility.protocol == ProviderProtocol.GOOGLE_INTERACTIONS
+        formItem(
+            headlineContent = { Text(stringResource(R.string.setting_provider_google_builtin_tool_compat)) },
+            supportingContent = {
+                Column {
+                    val original = if (provider.useInteractionsApi) "Interactions" else "generateContent"
+                    val actual = if (interactions) "Interactions" else "generateContent"
+                    Text(stringResource(R.string.google_protocol, original, actual))
+                    if (compatibility.simulated) {
+                        val normal = provider.copy(clientCompat = ClientCompatProfile.NONE).compatibility.options
+                        Text(stringResource(R.string.google_profile, stringResource(normal.policy.label())))
+                    }
+                    Text(stringResource(R.string.google_mix_warning))
+                }
+            },
+        ) {
+            ConnectedChoiceButtons(
+                options = GoogleToolPolicy.entries,
+                selected = tools.policy,
+                onSelect = { onEdit(provider.withToolOptions(tools.copy(policy = it))) },
+            ) { policy, selected ->
+                ConnectedChoiceLabel(text = stringResource(policy.label()), selected = selected)
+            }
+            Text(
+                stringResource(when (tools.policy) {
+                    GoogleToolPolicy.MANUAL_EXCLUSIVE -> R.string.google_exclusive_detail
+                    GoogleToolPolicy.SEPARATE_REQUEST -> R.string.google_separate_detail
+                    GoogleToolPolicy.NATIVE_MIXED -> R.string.google_mix_detail
+                }),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            if (compatibility.override != null) {
+                androidx.compose.material3.TextButton(onClick = { onEdit(provider.withToolOptions(null)) }) {
+                    Text(stringResource(R.string.google_reset_profile))
+                }
+            }
+        }
+        if (compatibility.allowsMixedTools && !interactions) {
             formItem(
-                headlineContent = { Text(stringResource(R.string.setting_provider_google_builtin_tool_compat)) },
+                headlineContent = { Text(stringResource(R.string.google_encoding)) },
                 supportingContent = {
-                    Text(
-                        stringResource(
-                            when (provider.builtInToolCompatMode) {
-                                GoogleBuiltInToolCompatMode.STANDARD ->
-                                    R.string.setting_provider_google_builtin_tool_compat_standard_desc
-                                GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
-                                    R.string.setting_provider_google_builtin_tool_compat_snake_case_desc
-                                GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
-                                    R.string.setting_provider_google_builtin_tool_compat_prefer_tools_desc
-                            }
-                        )
-                    )
+                    Text(stringResource(if (tools.encoding == GoogleToolEncoding.STANDARD) {
+                        R.string.setting_provider_google_builtin_tool_compat_standard_desc
+                    } else R.string.setting_provider_google_builtin_tool_compat_snake_case_desc))
                 },
             ) {
                 ConnectedChoiceButtons(
-                    options = GoogleBuiltInToolCompatMode.entries,
-                    selected = provider.builtInToolCompatMode,
-                    onSelect = { onEdit(provider.copy(builtInToolCompatMode = it)) },
-                ) { mode, selected ->
+                    options = GoogleToolEncoding.entries,
+                    selected = tools.encoding,
+                    onSelect = { onEdit(provider.withToolOptions(tools.copy(encoding = it))) },
+                ) { encoding, selected ->
                     ConnectedChoiceLabel(
-                        text = when (mode) {
-                            GoogleBuiltInToolCompatMode.STANDARD ->
-                                stringResource(R.string.setting_provider_google_builtin_tool_compat_standard)
-                            GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG ->
-                                stringResource(R.string.setting_provider_google_builtin_tool_compat_snake_case)
-                            GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS ->
-                                stringResource(R.string.setting_provider_google_builtin_tool_compat_prefer_tools)
-                        },
+                        text = stringResource(if (encoding == GoogleToolEncoding.STANDARD) {
+                            R.string.setting_provider_google_builtin_tool_compat_standard
+                        } else R.string.setting_provider_google_builtin_tool_compat_snake_case),
                         selected = selected,
                     )
                 }
@@ -989,6 +1017,13 @@ private fun ProviderConfigureGoogle(
             }
         }
     }
+}
+
+@StringRes
+private fun GoogleToolPolicy.label() = when (this) {
+    GoogleToolPolicy.MANUAL_EXCLUSIVE -> R.string.google_exclusive
+    GoogleToolPolicy.SEPARATE_REQUEST -> R.string.google_separate
+    GoogleToolPolicy.NATIVE_MIXED -> R.string.google_mix
 }
 
 private fun CardGroupScope.clientCompatChoiceItem(

@@ -489,12 +489,13 @@ class ConversationSession(
         turn: ReplyTurn, continuedId: Uuid?, source: ExecutionSource, approval: Boolean, breakpoint: Boolean,
         reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
         diagnostic: Boolean = false,
+        search: SearchPlan? = null,
     ): SupplementTarget {
         requireActiveReply(turn)
         check(turn.target == null)
         val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint, diagnostic)
         turn.target = target
-        if (turn.slot == jobToken) _execution.value = execution.value?.copy(source = source, reasoning = reasoning)
+        if (turn.slot == jobToken) _execution.value = execution.value?.copy(source = source, reasoning = reasoning, search = search)
         _replyMessageId.value = target.replyId
         publishCommitted(next, clearPreview = true)
         return target
@@ -1328,6 +1329,7 @@ data class RunningExecution internal constructor(
     val activity: SessionActivity,
     val source: ExecutionSource? = null,
     val reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
+    val search: SearchPlan? = null,
 )
 
 /** 会话任务槽里的任务类型 */

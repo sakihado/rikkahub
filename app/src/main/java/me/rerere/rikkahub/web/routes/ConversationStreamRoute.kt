@@ -7,6 +7,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import me.rerere.rikkahub.data.ai.availableOn
 import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.rikkahub.service.SearchPlan
+import me.rerere.rikkahub.service.chatTools
+import me.rerere.rikkahub.service.searchPlan
 import me.rerere.rikkahub.service.nextReasoning
 import me.rerere.rikkahub.service.publicReasoning
 import me.rerere.rikkahub.service.PublicReasoning
@@ -34,7 +38,8 @@ internal data class ModelOptionsHint(
     val manual: Boolean,
     val supportsBuiltIn: Boolean,
     val supportsFunctions: Boolean,
-    val allowsBuiltIns: Boolean,
+    val googleTools: GoogleToolOptions?,
+    val search: SearchPlan?,
 )
 
 internal class StreamHints(val replyAction: String? = null, val options: ModelOptionsHint? = null)
@@ -54,7 +59,8 @@ internal fun Settings.streamHints(chat: Conversation): StreamHints {
             manual = chat.config?.overrides?.model != null,
             supportsBuiltIn = capabilities?.supportsBuiltInSearch == true,
             supportsFunctions = capabilities?.supportsFunctions == true,
-            allowsBuiltIns = capabilities?.let { it.allowsBuiltInTools(it.supportsFunctions) } == true,
+            googleTools = capabilities?.google?.options,
+            search = chat.config?.chatTools(resources)?.searchPlan(),
         ),
     )
 }
@@ -81,7 +87,7 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
     var previous: ConversationRevision? = null
     var priorTarget: String? = null
     var prior = StreamHints()
-    var priorRunning: PublicReasoning? = null
+    var priorRunning: Pair<PublicReasoning?, SearchPlan?> = null to null
     var shown: TurnPreview? = null
     collect { state ->
         val stopTarget = state.execution?.id?.toString()
@@ -119,7 +125,7 @@ internal fun Flow<ConversationStreamState>.conversationEvents(
         }
         // The browser already re-queries when the public selection changes. A private rebind
         // can also ride on a commit: send the hint *after* that revision, never instead of it.
-        val running = state.execution?.reasoning?.publicReasoning()
+        val running = state.execution?.reasoning?.publicReasoning() to state.execution?.search
         if (base != null && (next.options != prior.options || running != priorRunning) &&
             current.conversation.assistantId == base.conversation.assistantId &&
             current.conversation.config?.let(::webConfig) == base.conversation.config?.let(::webConfig)

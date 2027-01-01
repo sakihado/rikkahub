@@ -5,7 +5,13 @@ import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.ai.provider.OAuthCredential
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.ai.provider.GoogleToolPolicy
+import me.rerere.ai.provider.ClientCompatProfile
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.data.ai.SearchDelivery
+import me.rerere.rikkahub.service.preview
+import me.rerere.rikkahub.service.searchPlan
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.service.SessionActivity
@@ -79,6 +85,8 @@ import me.rerere.rikkahub.web.dto.webOptions
 import me.rerere.rikkahub.web.routes.EventPayload
 import me.rerere.rikkahub.web.routes.conversationEvents
 import me.rerere.rikkahub.web.routes.conversationStopRoute
+import me.rerere.rikkahub.web.dto.SendMessageRequest
+import me.rerere.rikkahub.web.routes.sendAction
 import me.rerere.rikkahub.web.routes.webSendStatus
 import me.rerere.rikkahub.service.QueueReceipt
 import me.rerere.rikkahub.web.routes.conversationStreamRoute
@@ -203,6 +211,58 @@ class ConversationStreamTest {
         assertEquals(listOf("node_commit", "options_changed"), frames.drop(4).map { it.event })
         checkHint(initial.commitSeq + 1, true)
         assertTrue(frames.none { "private-token" in it.json || account.id.toString() in it.json })
+        reader.cancelAndJoin()
+    }
+
+    @Test fun `web search only is scoped to one new message and never accepts tool declarations`() {
+        val parts = listOf(UIMessagePart.Text("query"))
+        val old = """{"parts":[{"type":"text","text":"query"}]}"""
+        val only = old.dropLast(1) + """, "searchOnly":true}"""
+        assertEquals(ConversationAction.Send(parts, searchOnly = true), JsonInstant.decodeFromString<SendMessageRequest>(only).sendAction())
+        assertEquals(ConversationAction.Send(parts), JsonInstant.decodeFromString<SendMessageRequest>(old).sendAction())
+        val tool = UIMessagePart.Tool("call", "model_search", "{}")
+        assertTrue(runCatching { SendMessageRequest(listOf(tool), searchOnly = true).sendAction() }.isFailure)
+    }
+
+    @Test fun `model override policy alone invalidates options and preset preview not running delivery`() = runTest {
+        val endpoint = ProviderSetting.Google(apiKey = "private-key", clientCompat = ClientCompatProfile.DSH,
+            baseUrl = "https://private-host.invalid/v1beta")
+        val model = Model("same", abilities = listOf(ModelAbility.TOOL), providerOverwrite = endpoint)
+        val owner = ProviderSetting.Google(models = listOf(model))
+        val role = Assistant(chatModelId = model.id)
+        val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
+        val settings = MutableStateFlow(original)
+        val chat = original.newConversation(source.id, role.id, null).choose(original, ConversationAction.Search(false, true))
+        val plan = chat.preview(original, role.id)
+        assertEquals(SearchDelivery.KEEP_FUNCTIONS, plan.impact.plan.delivery)
+        val bound = chat.options(original.localOptions(chat), true, ToolEnvironment())
+        val running = RunningExecution(Uuid.random(), SessionActivity.Generating, search = bound.resolution.searchPlan())
+        val manager = manager(backgroundScope)
+        val frames = mutableListOf<EventPayload>()
+        val reader = launch {
+            manager.observeStream(chat.id, errors, settings) { it.initialize(load = { chat }) }
+                .conversationEvents(hints = { settings.value.streamHints(it) }).toList(frames)
+        }
+        runCurrent()
+        val snapshot = frames.single().decode<ConversationSnapshotEvent>()
+        val separate = endpoint.copy(dshTools = GoogleToolOptions(GoogleToolPolicy.SEPARATE_REQUEST))
+        settings.value = original.copy(providers = listOf(owner.copy(models = listOf(model.copy(providerOverwrite = separate)))))
+        runCurrent()
+        assertEquals(listOf("snapshot", "options_changed"), frames.map { it.event })
+        assertEquals(OptionsChangedEvent(snapshot.incarnation, snapshot.commitSeq), frames.last().decode<OptionsChangedEvent>())
+        assertTrue(runCatching { plan.commit(settings.value, chat) }.isFailure)
+        val inputs = settings.value.localOptions(chat)
+        val options = chat.options(inputs, true, ToolEnvironment()).webOptions(running)
+        assertTrue(options.selected.builtInSearch && options.builtInSearch)
+        assertEquals(SearchDelivery.SEPARATE, options.nextSearch.delivery)
+        assertEquals(SearchDelivery.KEEP_FUNCTIONS, options.runningSearch?.delivery)
+        val debug = debugReadView(JsonInstant.parseToJsonElement("""{"view":"config"}""").jsonObject,
+            chat, me.rerere.rikkahub.service.InboxState(), inputs, null, running = true, execution = running,
+        ) { error("preview cannot read history") }
+        assertEquals(JsonInstant.encodeToJsonElement(options), debug["options"])
+        for (hidden in listOf("private-", "dshTools", "clientCompat", endpoint.id.toString(), running.id.toString())) {
+            assertTrue(hidden !in debug.toString() && frames.none { hidden in it.json })
+        }
         reader.cancelAndJoin()
     }
 

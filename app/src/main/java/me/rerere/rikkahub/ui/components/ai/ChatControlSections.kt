@@ -7,6 +7,7 @@ import me.rerere.rikkahub.service.Choice
 import me.rerere.rikkahub.service.HostAccess
 import me.rerere.rikkahub.service.hostAccess
 import me.rerere.rikkahub.service.ConversationOptions
+import me.rerere.rikkahub.service.searchPlan
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,7 +110,7 @@ internal fun ModelAndToolsSection(
     onOpenExtensions: () -> Unit,
     onOpenLocalTools: () -> Unit,
 ) {
-    val searchMode = options?.exposed?.search ?: SearchMode.OFF
+    val searchMode = options?.selected?.searchMode ?: SearchMode.OFF
     val currentSearchService = settings.searchServices.getOrNull(settings.searchServiceSelected)
     val mcpStatus by mcpManager.syncingStatus.collectAsStateWithLifecycle()
     val mcpLoading = mcpStatus.values.any { it == McpStatus.Connecting }
@@ -128,11 +129,12 @@ internal fun ModelAndToolsSection(
             },
             supportingContent = {
                 Text(
-                    text = options?.exposed?.searchUnavailable ?: when (searchMode) {
+                    text = when (searchMode) {
                         SearchMode.OFF -> stringResource(R.string.search_picker_status_off)
-                        SearchMode.EXTERNAL -> currentSearchService?.displayName
+                        SearchMode.EXTERNAL -> options?.exposed?.searchUnavailable ?: currentSearchService?.displayName
                             ?: stringResource(R.string.search_picker_local_title)
-                        SearchMode.BUILT_IN -> stringResource(R.string.search_picker_model_title)
+                        SearchMode.BUILT_IN -> options?.resolution?.searchPlan()?.description()
+                            ?: stringResource(R.string.search_picker_model_title)
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -11,7 +11,7 @@ import { usePickerPopover } from "~/hooks/use-picker-popover";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
-import type { ConversationDto, SearchServiceOption } from "~/types";
+import type { ConversationDto, SearchPlan, SearchServiceOption } from "~/types";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import {
@@ -23,6 +23,17 @@ import {
 import { Switch } from "~/components/ui/switch";
 
 import { PickerErrorAlert } from "./picker-error-alert";
+
+export function SearchHint({ plan, running = false }: { plan: SearchPlan; running?: boolean }) {
+  const { t } = useTranslation("input");
+  const value = t(`search.delivery.${plan.delivery}`);
+  return (
+    <p className="text-muted-foreground text-xs">
+      {t(running ? "search.running" : "search.next", { value })}
+      {plan.suppressed.length > 0 && ` · ${t("search.suppressed", { value: plan.suppressed.join(", ") })}`}
+    </p>
+  );
+}
 
 const SEARCH_SERVICE_LABELS: Record<string, string> = {
   bing_local: "Bing",
@@ -74,7 +85,7 @@ export function SearchPickerButton({
   const { settings } = useCurrentAssistant();
   const config = conversation?.config ?? null;
 
-  const canUse = Boolean(config && settings && !disabled);
+  const canUse = Boolean(config && settings);
   const { error, setError, popoverProps } = usePickerPopover(canUse);
 
   const options = useConversationOptions(conversation, canUse);
@@ -153,7 +164,10 @@ export function SearchPickerButton({
         <PopoverTitle className="text-sm">{t("search.title")}</PopoverTitle>
 
         <div className="space-y-3">
-          <PickerErrorAlert error={error ?? options?.searchUnavailable ?? null} />
+          <PickerErrorAlert error={error} />
+          <p className="text-xs">{t("search.saved")}</p>
+          {options?.runningSearch && <SearchHint plan={options.runningSearch} running />}
+          {options?.nextSearch && <SearchHint plan={options.nextSearch} />}
 
           {options?.supportsBuiltInSearch || builtInSearchEnabled ? (
             <div className="flex items-center gap-3 py-1">
@@ -175,7 +189,7 @@ export function SearchPickerButton({
             </div>
           ) : null}
 
-          {!builtInSearchEnabled || options?.builtInSearch === false ? (
+          {!builtInSearchEnabled || !options?.builtInSearch ? (
             <>
               <div className="flex items-center gap-3 py-1">
                 <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">

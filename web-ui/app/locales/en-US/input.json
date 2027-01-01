@@ -75,6 +75,24 @@
     "favorites": "Favorites"
   },
   "search": {
+    "delivery": {
+      "OFF": "Off",
+      "EXTERNAL": "External search",
+      "NATIVE": "Native search",
+      "MIXED": "Native search with functions. Incompatible connections may reject requests.",
+      "SEPARATE": "Search calls send extra requests to the same model and connection and may cost more.",
+      "SEARCH_ONLY": "Model search only, all functions paused",
+      "KEEP_FUNCTIONS": "Functions only. To pause all functions for one message, use Send search only in the composer.",
+      "UNSUPPORTED": "Model or protocol does not support native search",
+      "NEEDS_FUNCTIONS": "External search requires functions",
+      "SERVICE_UNAVAILABLE": "Selected search service unavailable"
+    },
+    "saved": "Saved choice · Availability does not mean search ran",
+    "next": "Next: {{value}}",
+    "running": "Current: {{value}}",
+    "suppressed": "Not offered with this combination: {{value}}",
+    "only_send": "Send search only",
+    "keep": "Regular send keeps functions, no model search",
     "default_service_label": "Search",
     "update_search_failed": "Failed to update web search",
     "switch_service_failed": "Failed to switch search service",

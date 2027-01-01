@@ -117,16 +117,17 @@ internal fun MessageQueuePanel(
                                 stringResource(R.string.chat_page_queue_video),
                             )
                             Text(
-                                text = "${index + 1}. " + message.parts.joinToString(" ") {
-                                    when (it) {
-                                        is UIMessagePart.Text -> it.text
-                                        is UIMessagePart.Image -> attachmentLabels[0]
-                                        is UIMessagePart.Document -> attachmentLabels[1]
-                                        is UIMessagePart.Audio -> attachmentLabels[2]
-                                        is UIMessagePart.Video -> attachmentLabels[3]
-                                        else -> ""
-                                    }
-                                },
+                                text = "${index + 1}. " + (if (message.searchOnly) stringResource(R.string.search_only_tag) else "") +
+                                    message.parts.joinToString(" ") {
+                                        when (it) {
+                                            is UIMessagePart.Text -> it.text
+                                            is UIMessagePart.Image -> attachmentLabels[0]
+                                            is UIMessagePart.Document -> attachmentLabels[1]
+                                            is UIMessagePart.Audio -> attachmentLabels[2]
+                                            is UIMessagePart.Video -> attachmentLabels[3]
+                                            else -> ""
+                                        }
+                                    },
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 2,

@@ -57,6 +57,8 @@ fun ChatInput(
     onSendClick: () -> Unit,
     onLongSendClick: () -> Unit,
     reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
+    search: me.rerere.rikkahub.service.SearchPlan? = null,
+    onSearchOnly: (() -> Unit)? = null,
     supplementPanel: @Composable () -> Unit = {},
     messageQueue: InboxState = InboxState(),
     onRemoveQueuedMessage: (Uuid) -> Unit = {},
@@ -159,6 +161,15 @@ fun ChatInput(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (voiceState.phase == VoicePhase.Off && !state.isEditing() && onSearchOnly != null &&
+                        search?.delivery == me.rerere.rikkahub.data.ai.SearchDelivery.KEEP_FUNCTIONS
+                    ) {
+                        SearchOnlyAction(enabled = !state.isEmpty()) {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onSearchOnly()
+                        }
+                    }
                     if (voiceState.phase != VoicePhase.Off) {
                         Surface(
                             shape = MaterialTheme.shapes.large,

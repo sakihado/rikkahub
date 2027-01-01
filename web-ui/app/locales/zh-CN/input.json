@@ -75,6 +75,24 @@
     "favorites": "收藏"
   },
   "search": {
+    "delivery": {
+      "OFF": "关闭",
+      "EXTERNAL": "外部搜索",
+      "NATIVE": "原生搜索",
+      "MIXED": "原生搜索与函数混用，不兼容的连接可能拒绝请求",
+      "SEPARATE": "有需要时向同一连接、同一模型另发搜索请求，可能增加费用",
+      "SEARCH_ONLY": "仅模型搜索，暂停所有函数",
+      "KEEP_FUNCTIONS": "保留函数，不提供模型搜索。可在输入栏仅搜索发送此条，暂停所有函数。",
+      "UNSUPPORTED": "当前模型或协议不支持内置搜索",
+      "NEEDS_FUNCTIONS": "外部搜索需要函数工具",
+      "SERVICE_UNAVAILABLE": "所选搜索服务不可用"
+    },
+    "saved": "会话选择 · 以下为可用方式，不代表已执行",
+    "next": "下轮：{{value}}",
+    "running": "本轮：{{value}}",
+    "suppressed": "本组合不提供：{{value}}",
+    "only_send": "仅搜索发送此条",
+    "keep": "普通发送保留函数，不提供模型搜索",
     "default_service_label": "搜索",
     "update_search_failed": "更新网络搜索失败",
     "switch_service_failed": "切换搜索服务失败",

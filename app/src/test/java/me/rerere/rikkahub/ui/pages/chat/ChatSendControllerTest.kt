@@ -11,6 +11,16 @@ class ChatSendControllerTest {
     private val model = Model(modelId = "gpt-4o", displayName = "GPT-4o")
     private val textParts = listOf(UIMessagePart.Text("hello"))
 
+    @Test fun `only the explicit new input may send with paused functions`() {
+        fun decide(mode: ChatSubmitMode, editing: Uuid? = null, empty: Boolean = false) =
+            ChatSendController.decide(mode, if (empty) emptyList() else textParts, editing, true, model, null)
+        assertEquals(ChatSendDecision.SendMessage(textParts, true, true), decide(ChatSubmitMode.SEARCH_ONLY))
+        assertEquals(ChatSendDecision.SendMessage(textParts, true), decide(ChatSubmitMode.SEND))
+        val invalid = ChatSendDecision.Rejected(ChatSendRejection.INVALID_SEARCH_INPUT)
+        assertEquals(invalid, decide(ChatSubmitMode.SEARCH_ONLY, Uuid.random()))
+        assertEquals(invalid, decide(ChatSubmitMode.SEARCH_ONLY, empty = true)) // never stop another turn
+    }
+
     @Test
     fun `normal send with model dispatches SendMessage with answer true`() {
         val decision = ChatSendController.decide(
