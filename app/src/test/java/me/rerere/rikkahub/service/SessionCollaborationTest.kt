@@ -1,6 +1,13 @@
 package me.rerere.rikkahub.service
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineScope
+import me.rerere.ai.agent.LocalInvocation
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.editMessage
+import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.model.ModelResponse
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -39,6 +46,7 @@ import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.AttemptFailure
 import me.rerere.rikkahub.data.model.AuthoredText
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContextPolicy
@@ -81,7 +89,7 @@ class SessionCollaborationTest {
     private val provider = ProviderSetting.OpenAI(apiKey = "test", models = listOf(model, other, ocr))
     private val role = Assistant(chatModelId = model.id, streamOutput = false)
     private var settings = Settings(ocrModelId = ocr.id, assistants = listOf(role), chatModelId = model.id, providers = listOf(provider))
-    private val engine = TurnEngine()
+    private val engine = TurnEngine { session, opening, outcome -> collaboration.settled(session, opening, outcome) }
     private lateinit var scope: CoroutineScope
     private lateinit var db: HistoryDatabase
     private lateinit var sessions: ConversationSessionManager
@@ -102,6 +110,13 @@ class SessionCollaborationTest {
     private var beforeStart: suspend () -> Unit = {}
     private var afterFence: suspend (Conversation) -> Unit = {}
     private var usage = ""
+    private var shell = false
+    private lateinit var receipt: ShellReceipt
+    private var onLaunch: (ShellReceipt) -> Unit = {}
+    private var onComplete: suspend (Uuid) -> Unit = {}
+    private var script: (Uuid, Int) -> List<Pair<String, String>>? = { _, _ -> null }
+    private var content: (Uuid, Int) -> String = { _, _ -> "done" }
+    private var finishReason: (Uuid) -> String = { "stop" }
     private var orders = listOf("B")
     private var needsApproval = false
     private var debugEnabled = true
@@ -118,7 +133,7 @@ class SessionCollaborationTest {
             val sent = requests.getOrPut(session.id) { mutableListOf() }
             sent.add(body)
             menus.getOrPut(session.id) { mutableListOf() }.add(names)
-            val calls = when {
+            val calls = script(session.id, sent.size) ?: when {
                 sent.size > 1 -> emptyList()
                 session === a && ASSIGN_SESSION in names -> orders.map { target ->
                     ASSIGN_SESSION to """{"target":"$target","task":"same","deliverable":"test result"}"""
@@ -126,13 +141,13 @@ class SessionCollaborationTest {
                 needsApproval && "write" in names -> List(2) { "write" to "{}" }
                 else -> emptyList()
             }
-            val output = if (calls.isEmpty()) "\"content\":\"done\"" else calls.mapIndexed { index, (name, args) ->
+            val output = if (calls.isEmpty()) "\"content\":${JsonInstant.encodeToString(content(session.id, sent.size))}" else calls.mapIndexed { index, (name, args) ->
                 val arguments = JsonInstant.encodeToString(args)
                 val id = if (name == ASSIGN_SESSION) "same-provider-id" else "call-$index"
                 """{"id":"$id","type":"function","function":{"name":"$name","arguments":$arguments}}"""
             }.joinToString(prefix = "\"tool_calls\":[", postfix = "]")
             beforeResponse(session.id)
-            val finish = if (calls.isEmpty()) "stop" else "tool_calls"
+            val finish = if (calls.isEmpty()) finishReason(session.id) else "tool_calls"
             val response = """{"id":"test",${usage}"choices":[{"index":0,"message":{"role":"assistant",$output},"finish_reason":"$finish"}]}"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(response.toResponseBody("application/json".toMediaType())).build()
@@ -150,25 +165,54 @@ class SessionCollaborationTest {
                 resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
                 live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
             ) = listOfNotNull(
+                if (shell) Tool("workspace_shell", "start a background command") {
+                    receipt = checkNotNull(CollaborationShell.claim("build-1"))
+                    onLaunch(receipt)
+                    text("build-1")
+                } else null,
+                if (shell) Tool("workspace_shell_output", "read the exit") {
+                    receipt.consumed(currentCoroutineContext()[LocalInvocation])
+                    text("build-1 failed")
+                } else null,
                 Tool("write", "local effect", needsApproval = { true }) { effects++; text("ok") },
                 if (debugEnabled) buildDebugReadTool { error("no diagnostic read") } else null,
             )
         })
     }
 
+    private fun installRuntime() {
+        val store = object : ConversationStore by db.store {
+            override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation {
+                val saved = db.store.write(previous, current, reason)
+                afterFence(saved)
+                return saved
+            }
+        }
+        sessions = ConversationSessionManager(scope, store, { Conversation.ofId(it) },
+            { session, _ -> scope.launch { collaboration.dispatch(session) } },
+            onHistoryChange = { before, after -> collaboration.historyChanged(before, after) })
+        collaboration = SessionCollaboration(sessions,
+            loadExisting = { session -> session.initialize(load = { db.repo.getConversationById(session.id) }) },
+            resources = { settings.localResources(it) }, workspace = { workspaceKey },
+            launchJob = { _, body -> scope.launch(start = CoroutineStart.LAZY) { body() } },
+            runReceived = { session, saved, guard ->
+                if (saved.turnAccess().origin is InputOrigin.Assignment) {
+                    starts++
+                    beforeStart()
+                }
+                receiverOutcomes += run(session, confirmed = saved, guard = guard)
+            },
+        )
+    }
+
+    private lateinit var runCurrentTasks: () -> Unit
     private fun fixture(block: suspend () -> Unit) = runTest {
+        runCurrentTasks = { testScheduler.runCurrent() }
         scope = backgroundScope
         HistoryDatabase().use { database ->
             db = database
             db.create()
-            val store = object : ConversationStore by db.store {
-                override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation {
-                    val saved = db.store.write(previous, current, reason)
-                    afterFence(saved)
-                    return saved
-                }
-            }
-            sessions = ConversationSessionManager(scope, store, { Conversation.ofId(it) }, { _, _ -> })
+            installRuntime()
             suspend fun open(): ConversationSession {
                 val draft = settings.newConversation(Uuid.random(), role.id, null)
                 val session = sessions.acquire(draft.id)
@@ -177,24 +221,14 @@ class SessionCollaborationTest {
                 return session
             }
             a = open(); b = open(); c = open()
-            collaboration = SessionCollaboration(sessions,
-                loadExisting = { session -> session.initialize(load = { db.repo.getConversationById(session.id) }) },
-                resources = { settings.localResources(it) }, workspace = { workspaceKey },
-                launchJob = { _, body -> scope.launch(start = CoroutineStart.LAZY) { body() } },
-                runReceived = { session, saved, guard ->
-                    starts++
-                    beforeStart()
-                    receiverOutcomes += run(session, confirmed = saved, guard = guard)
-                },
-            )
             a.commitQueuedMessage(QueuedMessage(parts = text("private context"), answer = false))
             a.commitQueuedMessage(QueuedMessage(parts = text("same")))
             block()
         }
     }
 
-    private suspend fun allow(limit: Int = 2) = collaboration.confirm(collaboration.prepare(a.id,
-        mapOf("B" to b.id, "C" to c.id), "verify; stop after tests", limit))
+    private suspend fun allow(limit: Int = 2, wakes: Int = limit) = collaboration.confirm(collaboration.prepare(a.id,
+        mapOf("B" to b.id, "C" to c.id), "verify; stop after tests", limit, wakes))
 
     private suspend fun send(): TurnOutcome {
         val existing = listOfNotNull(b.getJob(), c.getJob())
@@ -213,14 +247,15 @@ class SessionCollaborationTest {
         val factory = factory(session)
         val turn = factory.createContext(settings.chatInputs(chat), chat,
             live = { settings.liveTurn(session.chat, checkNotNull(chat.config)) }, allowDelegation = access.canDirect, pendingStart = guard)
-        val tools = turn.executorsForTurn(!access.canDirect, collaboration.toolFor(session, access, turn))
+        val tools = collaboration.executors(session, access, turn)
         val maintenance = SessionContext(session, turn, { bound, messages, prompt, trace ->
             factory.generateCompressionSummary(bound, messages, prompt, trace)
         }, "compressing")
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             factory.createAgent(turn, history, session.processingStatus, prepareContext = maintenance::prepare,
-                executorTools = tools, validateBudget = maintenance::validateBudget)
-        }, resumeTarget = turn.resumeTarget(tools), onDurableStep = maintenance::onDurableStep)
+                executorTools = tools, takePendingParts = session.inbox::takeNotices, validateBudget = maintenance::validateBudget)
+        }, resumeTarget = turn.resumeTarget(tools), onDurableStep = maintenance::onDurableStep,
+            onCompleted = { onComplete(session.id) })
     }
 
     @Test fun `worker cannot borrow the approved next model during tool discovery`() = fixture {
@@ -403,7 +438,7 @@ class SessionCollaborationTest {
     @Test fun `one opening original per local call and no recursive authority on either approval turn`() = fixture {
         val turn = factory(a).createContext(settings.chatInputs(a.chat), a.chat,
             live = { settings.liveTurn(a.chat, checkNotNull(a.chat.config)) })
-        assertNull(collaboration.toolFor(a, a.chat.turnAccess(), turn))
+        assertFalse(collaboration.executors(a, a.chat.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
         val grant = allow()
         collaboration.confirm(collaboration.prepare(b.id, mapOf("C" to c.id), "independent task", 1))
         needsApproval = true
@@ -452,7 +487,8 @@ class SessionCollaborationTest {
         assertEquals(1, requests.getValue(c.id).size)
         assertNull(requests[b.id])
         assertEquals(1, starts)
-        assertEquals(1, a.chat.answer.calls.values.count { it.result?.outcome == LocalResult.Outcome.SUCCESS })
+        val issuing = a.chat.messageNodes[2].selectedCandidate!!
+        assertEquals(1, issuing.calls.values.count { it.result?.outcome == LocalResult.Outcome.SUCCESS })
     }
 
     @Test fun `restored paused queue and live work cannot be bypassed or replaced`() = fixture {
@@ -481,6 +517,9 @@ class SessionCollaborationTest {
         assertNull(a.getJob())
         requests.remove(a.id)
         a.commitQueuedMessage(QueuedMessage(parts = text("a new assignment")))
+        // A fresh personal topic cannot borrow the original scope. Even a new grant cannot
+        // take over B while the first order still has approvals outstanding.
+        allow()
         assertEquals(TurnOutcome.Completed, send())
         assertEquals(LocalResult.Outcome.FAILED, a.chat.answer.calls.values.single().result?.outcome)
         assertEquals(waiting, b.chat.pendingToolCalls)
@@ -510,8 +549,10 @@ class SessionCollaborationTest {
         b.setJob(job)
         assertTrue(job.await() is me.rerere.ai.core.ToolFailure)
         assertFalse(reserved)
+        drain()
         assertEquals(1, db.reopen(b.id).messageNodes.count { it.selectedId == input.id })
         assertEquals(1, starts)
+        assertEquals(1, a.chat.reports.size)
     }
 
     @Test fun `blank target cannot silently inherit a missing or replaced workspace`() = fixture {
@@ -621,5 +662,637 @@ class SessionCollaborationTest {
         assertEquals(1, db.repo.getConversationById(b.id)!!.messageNodes.count { it.selectedId == call.declaration.id })
         assertEquals(1, starts)
         assertEquals(1, requests.getValue(b.id).size)
+    }
+
+    private suspend fun drain() {
+        repeat(12) {
+            runCurrentTasks()
+            val active = sessions.snapshot().mapNotNull { it.getJob() }
+            if (active.isEmpty()) return
+            active.forEach { it.join() }
+        }
+        error("Unexpected automatic loop")
+    }
+
+    private val Conversation.reports get() = messageNodes.mapNotNull {
+        it.selectedCandidate?.originals?.singleOrNull() as? HistoryInput
+    }.filter { it.origin is InputOrigin.Report }
+    private val Conversation.order get() = messageNodes.mapNotNull {
+        it.selectedCandidate?.inputOrigin as? InputOrigin.Assignment
+    }.last()
+
+    @Test fun `worker returns only final visible text once and director closes after a repair`() = fixture {
+        allow(2, 3)
+        script = { id, step -> when {
+            id == a.id && step == 3 -> listOf(ASSIGN_SESSION to """{"target":"B","task":"repair","deliverable":"fixed"}""")
+            id == a.id && step == 5 -> listOf(END_COLLABORATION to """{"conclusion":"checked"}""")
+            else -> null
+        } }
+        content = { id, step -> if (id == b.id) "worker-final-$step" else "done" }
+        assertEquals(TurnOutcome.Completed, send())
+        drain()
+        val reports = a.chat.reports
+        assertEquals(2, reports.size)
+        assertEquals(2, reports.map { (it.origin as InputOrigin.Report).assignment.call }.distinct().size)
+        assertEquals(2, requests.getValue(b.id).size)
+        val sent = requests.getValue(a.id)
+        assertEquals(6, sent.size)
+        assertTrue("worker-final-1" !in sent[1] && "worker-final-1" in sent[2])
+        assertTrue("worker-final-2" !in sent[3] && "worker-final-2" in sent[4])
+        assertTrue(ASSIGN_SESSION in menus.getValue(a.id)[2])
+        assertFalse(ASSIGN_SESSION in menus.getValue(a.id)[4])
+        assertTrue(a.chat.answer.calls.values.single().result?.outcome == LocalResult.Outcome.SUCCESS)
+        assertTrue(reports.all { !ContextHistory(a.chat).byId.getValue(it.id).personalInput })
+        val restored = db.reopen(a.id)
+        assertEquals(reports, restored.reports)
+        assertEquals(b.chat.answer.id, (reports.last().origin as InputOrigin.Report).result!!.reply)
+        assertFalse(restored.turnAccess().canDirect)
+        assertTrue(db.repo.readQueue(a.id).isEmpty())
+        assertTrue(db.repo.readQueue(b.id).isEmpty())
+    }
+
+    @Test fun `report waits for the source execution and does not mix with a step or an approval`() = fixture {
+        allow()
+        script = { id, step -> if (id == a.id && step == 2) listOf("write" to "{}") else null }
+        content = { id, _ -> if (id == b.id) "worker-finished" else "ok" }
+        assertTrue(send() is TurnOutcome.AwaitingApproval)
+        drain()
+        assertTrue(a.chat.reports.isEmpty())
+        assertTrue(a.inbox.state.value.items.isEmpty())
+        val approval = a.chat.pendingToolCalls.single()
+        val resume = scope.async(start = CoroutineStart.LAZY) {
+            engine.resolveToolApproval(a, approval.approvalId, ToolApprovalState.Approved) { run(a, it) }
+        }
+        a.setJob(resume)
+        assertTrue(resume.await())
+        drain()
+        val sent = requests.getValue(a.id)
+        assertEquals(4, sent.size)
+        assertTrue(sent.take(3).none { "worker-finished" in it })
+        assertTrue("worker-finished" in sent.last())
+        assertEquals(1, a.chat.reports.size)
+    }
+
+    @Test fun `post processing failure cannot replace a durable result or send a duplicate`() = fixture {
+        allow()
+        onComplete = { if (it == b.id) error("title failed") }
+        send()
+        drain()
+        assertTrue(receiverOutcomes.any { it is TurnOutcome.Failed })
+        val report = a.chat.reports.single()
+        assertTrue((report.parts.single() as UIMessagePart.Text).text.endsWith("done"))
+        collaboration.settled(b, b.chat.order.call, TurnOutcome.Completed)
+        drain()
+        assertEquals(3, requests.getValue(a.id).size)
+        assertEquals(1, db.reopen(a.id).reports.size)
+    }
+
+    @Test fun `rollback of report delivery never sends and duplicate callbacks never retry it`() = fixture {
+        allow()
+        db.sql("""CREATE TEMP TRIGGER reject_report BEFORE INSERT ON history_original
+            WHEN NEW.conversation_id = '${a.id}' AND instr(NEW.payload, 'Work report for receipt') > 0
+            BEGIN SELECT RAISE(ABORT, 'report'); END""")
+        send()
+        drain()
+        db.sql("DROP TRIGGER reject_report")
+        collaboration.settled(b, b.chat.order.call, TurnOutcome.Completed)
+        drain()
+        assertEquals(2, requests.getValue(a.id).size)
+        assertEquals(1, collaboration.issues(a.id).size)
+        assertTrue(db.reopen(a.id).reports.isEmpty())
+    }
+
+    @Test fun `revocation inside report SQL preserves exactly one report without starting a model`() = fixture {
+        val grant = allow()
+        afterFence = { if (it.id == a.id && it.reports.isNotEmpty()) collaboration.revoke(a.id, grant) }
+        send()
+        drain()
+        val restored = db.reopen(a.id)
+        assertEquals(1, restored.reports.size)
+        assertEquals(2, requests.getValue(a.id).size)
+        assertEquals(restored.reports.single().id, restored.messageNodes.last().selectedId)
+        assertFalse(restored.turnAccess().canDirect)
+        allow()
+        collaboration.settled(b, b.chat.order.call, TurnOutcome.Completed)
+        assertNull(collaboration.dispatch(a))
+        val turn = factory(a).createContext(settings.chatInputs(restored), restored,
+            live = { settings.liveTurn(a.chat, checkNotNull(restored.config)) })
+        assertFalse(collaboration.executors(a, restored.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
+    }
+
+    @Test fun `limited answer identifies truncation not a completed report`() = fixture {
+        allow()
+        finishReason = { if (it == b.id) "length" else "stop" }
+        content = { id, _ -> if (id == b.id) "partial-private" else "ok" }
+        send()
+        drain()
+        assertEquals(1, requests.getValue(b.id).size)
+        val report = (a.chat.reports.single().parts.single() as UIMessagePart.Text).text
+        assertTrue(report, "TRUNCATED" in report && "partial-private" !in report)
+        val saved = db.reopen(b.id)
+        assertEquals("partial-private", saved.replyNode!!.currentMessage.toText())
+        assertTrue(saved.answer.originals.filterIsInstance<ModelResponse>().single().outputLimit)
+    }
+
+    private val exited = UIMessagePart.Notice("build", "CI-EXIT-1 log for B ONLY")
+    private fun waitForBuild(read: Boolean = false, register: Boolean = true, task: String = "build-1") {
+        shell = true
+        script = { id, step -> when {
+            id != b.id -> null
+            step == 1 -> listOf("workspace_shell" to "{}")
+            step == 2 && register -> listOf(WAIT_BACKGROUND to """{"task_id":"$task","version":"abc123 run 48"}""")
+            step == 3 && read -> listOf("workspace_shell_output" to "{}")
+            else -> emptyList()
+        } }
+        content = { id, step -> when {
+            id != b.id -> "done"
+            step <= 3 -> "worker progress, not verified"
+            else -> "checked run 48: failed"
+        } }
+    }
+
+    private suspend fun waitScenario(exitAt: Int, read: Boolean = false) {
+        allow(2, 3)
+        waitForBuild(read)
+        beforeStart = { collaboration.confirm(collaboration.prepare(b.id, mapOf("C" to c.id), "unrelated", 2)) }
+        if (exitAt == 1) onLaunch = { it.exited(exited) }
+        if (exitAt == 2) beforeResponse = { if (it == b.id && requests.getValue(it).size == 3) receipt.exited(exited) }
+        send()
+        drain()
+        if (exitAt == 3) {
+            assertTrue(a.chat.reports.isEmpty())
+            assertNull(b.getJob())
+            assertNull(a.getJob())
+            assertEquals(3, requests.getValue(b.id).size)
+            assertEquals(2, requests.getValue(a.id).size)
+            receipt.exited(exited)
+        }
+        receipt.exited(exited)
+        drain()
+        assertEquals(4, requests.getValue(b.id).size)
+        val input = requests.getValue(b.id).last()
+        if (!read) assertTrue("CI-EXIT-1" in input && "abc123 run 48" in input)
+        assertEquals(if (read) 0 else 1, b.chat.messageNodes.count { it.selectedCandidate?.inputOrigin == InputOrigin.Runtime })
+        assertTrue(menus.getValue(b.id).none { ASSIGN_SESSION in it })
+        val report = a.chat.reports.single()
+        assertTrue((report.parts.single() as UIMessagePart.Text).text.endsWith("checked run 48: failed"))
+        assertEquals(3, requests.getValue(a.id).size)
+        assertTrue(requests.getValue(a.id).none { "worker progress" in it || "CI-EXIT-1" in it })
+        assertEquals(report, db.reopen(a.id).reports.single())
+    }
+
+    @Test fun `exit before registration is held and delivered once`() = fixture { waitScenario(1) }
+    @Test fun `exit before progress reply settles is not an ordinary notice`() = fixture { waitScenario(2) }
+    @Test fun `exit after releasing both slots resumes worker then director`() = fixture { waitScenario(3) }
+    @Test fun `reading the completed task consumes it instead of an extra runtime turn`() = fixture { waitScenario(1, true) }
+
+    @Test fun `lost task converts progress to a bounded unverified report`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        receipt.lost()
+        receipt.exited(exited)
+        drain()
+        assertEquals(3, requests.getValue(b.id).size)
+        val report = (a.chat.reports.single().parts.single() as UIMessagePart.Text).text
+        assertTrue("unavailable" in report && "build-1" in report && "abc123" in report)
+        assertTrue("worker progress" !in report)
+    }
+
+    @Test fun `foreign task cannot create an indefinite wait and optional service cannot wake worker`() = fixture {
+        allow()
+        waitForBuild(task = "unrelated")
+        send(); drain()
+        receipt.exited(exited)
+        drain()
+        assertEquals(3, requests.getValue(b.id).size)
+        assertTrue("unavailable" in (a.chat.reports.single().parts.single() as UIMessagePart.Text).text)
+    }
+
+    @Test fun `director background result uses a runtime opening not personal authority`() = fixture {
+        allow()
+        shell = true
+        script = { id, step -> if (id == a.id && step == 1) listOf("workspace_shell" to "{}") else null }
+        send(); drain()
+        receipt.exited(exited); receipt.exited(exited)
+        drain()
+        assertEquals(3, requests.getValue(a.id).size)
+        assertTrue(ASSIGN_SESSION in menus.getValue(a.id).last())
+        assertTrue("CI-EXIT-1" in requests.getValue(a.id).last())
+        assertEquals(InputOrigin.Runtime, a.chat.turnAccess().origin)
+        assertFalse(a.chat.turnAccess().canDirect)
+        assertTrue(a.chat.reports.isEmpty())
+    }
+
+    @Test fun `optional background service is not a required result and cannot restart a worker`() = fixture {
+        allow()
+        waitForBuild(register = false)
+        send(); drain()
+        assertEquals(1, a.chat.reports.size)
+        receipt.exited(exited); drain()
+        assertEquals(2, requests.getValue(b.id).size)
+        assertEquals(3, requests.getValue(a.id).size)
+        assertTrue(b.inbox.state.value.items.isEmpty())
+    }
+
+    @Test fun `worker explicitly stopped at its observed slot never sends a report`() = fixture {
+        allow()
+        var seen: WorkStop? = null
+        val interrupted = CompletableDeferred<Boolean>()
+        afterFence = { saved ->
+            if (saved.id == b.id && saved.replyNode != null && seen == null) {
+                val stop = checkNotNull(collaboration.stopTarget(saved.order))
+                seen = stop
+                collaboration.end(saved.order)
+                scope.launch { interrupted.complete(collaboration.stopConfirmed(stop)) }
+                kotlinx.coroutines.yield()
+            }
+        }
+        send(); drain()
+        assertNotNull(seen)
+        assertTrue(interrupted.await())
+        assertTrue(b.inbox.state.value.paused)
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `source deletion cannot be undone by a delayed background event`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        a.replace(Conversation.ofId(a.id), existsInDatabase = false) { old ->
+            db.repo.deleteConversationRecord(checkNotNull(old))
+        }
+        receipt.exited(exited); drain()
+        assertNull(db.repo.getConversationById(a.id))
+        assertEquals(3, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `unconfirmed model request after report is not a new delivery opportunity`() = fixture {
+        allow()
+        settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false))
+        beforeResponse = { if (it == a.id && requests.getValue(it).size >= 3) throw java.io.IOException("simulated response lost") }
+        send(); drain()
+        assertTrue(a.inbox.state.value.paused)
+        assertEquals(1, a.chat.reports.size)
+        a.inbox.resume()
+        collaboration.settled(b, b.chat.order.call, TurnOutcome.Completed)
+        assertNull(collaboration.dispatch(a))
+        drain()
+        assertEquals(3, requests.getValue(a.id).size)
+        val restored = db.reopen(a.id)
+        assertEquals(1, restored.reports.size)
+        assertEquals(AttemptFailure.Progress.OUTCOME_UNKNOWN, restored.answer.originals.filterIsInstance<AttemptFailure>().single().progress)
+    }
+
+    @Test fun `two targets finish in reverse order while director busy and last wake is atomic`() = fixture {
+        allow(2, 1)
+        orders = listOf("B", "C")
+        val bMayStart = CompletableDeferred<Unit>()
+        var arrivals = 0
+        beforeStart = { if (++arrivals == 1) bMayStart.await() }
+        onComplete = { id ->
+            if (id == c.id) {
+                a.inbox.pause()
+                bMayStart.complete(Unit)
+            }
+        }
+        send(); drain()
+        assertTrue(a.chat.reports.isEmpty())
+        assertTrue(a.inbox.state.value.paused)
+        assertTrue(a.inbox.takeNotices().isEmpty())
+        assertNull(a.inbox.takeNext())
+        a.inbox.resume()
+        collaboration.dispatch(a)
+        collaboration.dispatch(a)
+        drain()
+        assertEquals(c.id, (a.chat.reports.single().origin as InputOrigin.Report).assignment.receiver)
+        assertEquals(3, requests.getValue(a.id).size)
+        assertTrue(collaboration.issues(a.id).getValue(b.chat.order.call).contains("limit"))
+        assertTrue(collaboration.issues(a.id).size == 1)
+    }
+
+    @Test fun `two reports wait for the original slot and each consumes exactly one new opening`() = fixture {
+        allow(2, 2)
+        orders = listOf("B", "C")
+        val release = CompletableDeferred<Unit>()
+        beforeStart = { if (starts == 1) release.await() }
+        onComplete = { if (it == c.id) release.complete(Unit) }
+        content = { id, _ -> when (id) { b.id -> "report-B"; c.id -> "report-C"; else -> "done" } }
+        send(); drain()
+        assertEquals(4, requests.getValue(a.id).size)
+        val reports = a.chat.reports
+        assertEquals(listOf(c.id, b.id), reports.map { (it.origin as InputOrigin.Report).assignment.receiver })
+        assertTrue(requests.getValue(a.id).take(2).none { "report-C" in it || "report-B" in it })
+        assertTrue("report-C" in requests.getValue(a.id)[2] && "report-B" !in requests.getValue(a.id)[2])
+        assertTrue("report-B" in requests.getValue(a.id)[3])
+        assertEquals(reports, db.reopen(a.id).reports)
+    }
+
+    @Test fun `revoking the worker wake during its attempt fence prevents background redispatch`() = fixture {
+        val grant = allow()
+        waitForBuild()
+        send(); drain()
+        var fenced = false
+        afterFence = { saved ->
+            if (saved.id == b.id && saved.turnAccess().origin == InputOrigin.Runtime &&
+                saved.replyNode?.selectedCandidate?.originals?.lastOrNull() is me.rerere.rikkahub.data.model.ModelAttempt) {
+                fenced = true
+                collaboration.revoke(a.id, grant)
+            }
+        }
+        receipt.exited(exited); drain()
+        assertTrue(fenced)
+        assertEquals(3, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+        assertEquals(InputOrigin.Runtime, db.reopen(b.id).turnAccess().origin)
+        assertTrue(a.chat.reports.isEmpty())
+    }
+
+    @Test fun `only the same scope can process a required result and the last wake does not refill dispatch`() = fixture {
+        allow(3, 1)
+        send(); drain()
+        assertEquals(3, requests.getValue(a.id).size)
+        assertFalse(ASSIGN_SESSION in menus.getValue(a.id).last())
+        assertTrue(END_COLLABORATION in menus.getValue(a.id).last())
+        assertTrue(a.chat.reports.size == 1)
+        assertNull(collaboration.dispatch(a))
+    }
+
+    @Test fun `deleting just one target does not lose an independent report`() = fixture {
+        allow()
+        orders = listOf("B", "C")
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        collaboration.forget(b.id)
+        a.inbox.resume()
+        collaboration.dispatch(a)
+        drain()
+        assertEquals(c.id, (a.chat.reports.single().origin as InputOrigin.Report).assignment.receiver)
+        assertEquals(3, requests.getValue(a.id).size)
+    }
+
+    @Test fun `a waited task started for a different build cannot replace the original reference`() = fixture {
+        allow()
+        waitForBuild()
+        val normal = script
+        script = { id, step -> if (id == b.id && step == 3) listOf(
+            WAIT_BACKGROUND to """{"task_id":"build-1","version":"different-run"}""",
+        ) else normal(id, step) }
+        send(); drain()
+        receipt.exited(exited); drain()
+        val report = (a.chat.reports.single().parts.single() as UIMessagePart.Text).text
+        assertTrue("unavailable" in report && "build-1" in report)
+        assertTrue("checked run" !in report)
+        assertEquals(4, requests.getValue(b.id).size)
+    }
+
+    @Test fun `worker failure reports a restricted status without unrelated output or retry`() = fixture {
+        allow()
+        settings = settings.copy(networkSetting = settings.networkSetting.copy(enableAutoRetry = false))
+        beforeResponse = { if (it == b.id) throw java.io.IOException("private upstream message") }
+        send(); drain()
+        assertEquals(1, requests.getValue(b.id).size)
+        val report = (a.chat.reports.single().parts.single() as UIMessagePart.Text).text
+        assertTrue("ERROR" in report && "private upstream message" !in report)
+        assertEquals(3, requests.getValue(a.id).size)
+    }
+
+    @Test fun `worker private supplement during an approval disconnects the remaining report`() = fixture {
+        allow()
+        needsApproval = true
+        send(); drain()
+        val target = checkNotNull(b.chat.supplementTarget())
+        assertNotNull(b.commitSupplement(ConversationAction.Supplement(target, text("private instruction"))))
+        val approvals = b.chat.pendingToolCalls
+        for (call in approvals) {
+            assertTrue(engine.resolveToolApproval(b, call.approvalId, ToolApprovalState.Approved) { run(b, it) })
+        }
+        drain()
+        assertTrue("private instruction" in requests.getValue(b.id).last())
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(a.chat.reports.isEmpty())
+    }
+
+    @Test fun `closing one order discards only that result from a paused pair`() = fixture {
+        allow()
+        orders = listOf("B", "C")
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        collaboration.end(b.chat.order)
+        a.inbox.resume()
+        collaboration.dispatch(a)
+        drain()
+        assertEquals(c.id, (a.chat.reports.single().origin as InputOrigin.Report).assignment.receiver)
+        assertEquals(3, requests.getValue(a.id).size)
+    }
+
+    @Test fun `new service and reopened database retain the order but not an old pending wake`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        val order = b.chat.order
+        val worker = b.id
+        val sender = a.id
+        val reviewer = c.id
+        collaboration.clear()
+        sessions.cleanup()
+        db.reopen(worker)
+        installRuntime()
+        suspend fun reopen(id: Uuid) = sessions.acquire(id).also { session ->
+            session.initialize(load = { db.repo.getConversationById(id) })
+        }
+        a = reopen(sender); b = reopen(worker); c = reopen(reviewer)
+        assertEquals(order, b.chat.order)
+        assertTrue(b.chat.answer.calls.values.any { it.declaration.name == WAIT_BACKGROUND && it.result != null })
+        assertNull(collaboration.dispatch(a))
+        assertNull(collaboration.dispatch(b))
+        allow()
+        receipt.exited(exited)
+        collaboration.settled(b, order.call, TurnOutcome.Completed)
+        drain()
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(3, requests.getValue(worker).size)
+        assertEquals(2, requests.getValue(sender).size)
+    }
+
+    @Test fun `two workers race the last wake on separate slots with no second charge for duplicates`() = fixture {
+        allow(2, 1)
+        orders = listOf("B", "C")
+        waitForBuild()
+        val scripted = script
+        script = { id, step -> scripted(if (id == c.id) b.id else id, step) }
+        val launches = mutableListOf<ShellReceipt>()
+        onLaunch = { launches.add(it) }
+        send(); drain()
+        assertEquals(2, launches.size)
+        assertTrue(a.chat.reports.isEmpty())
+        // Keep the first receiver inside its SQL acknowledgement while the other reserves.
+        val inSql = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        afterFence = { chat ->
+            if (chat.turnAccess().origin == InputOrigin.Runtime && chat.replyNode == null) {
+                inSql.complete(Unit)
+                release.await()
+            }
+        }
+        launches.first().exited(exited)
+        inSql.await()
+        launches.first().exited(exited)
+        launches.last().exited(exited)
+        runCurrentTasks()
+        assertEquals(1, collaboration.issues(a.id).size)
+        release.complete(Unit)
+        drain()
+        val receivers = listOf(b, c)
+        assertEquals(listOf(3, 4), receivers.map { requests.getValue(it.id).size }.sorted())
+        assertEquals(1, receivers.count { it.chat.turnAccess().origin == InputOrigin.Runtime })
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(2, collaboration.issues(a.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `source cache eviction and title change retain one pending delivery without observers`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        val originalId = a.id
+        a.update { it.copy(title = "renamed") }
+        a.flush()
+        sessions.release(a.id); sessions.removeIfIdle(a)
+        sessions.release(b.id); sessions.removeIfIdle(b)
+        assertNull(sessions.get(originalId))
+        receipt.exited(exited)
+        drain()
+        val reloaded = checkNotNull(sessions.get(originalId))
+        assertTrue(reloaded !== a)
+        assertEquals("renamed", reloaded.chat.title)
+        assertEquals(1, reloaded.chat.reports.size)
+        assertEquals(4, requests.getValue(b.id).size)
+        assertEquals(3, requests.getValue(a.id).size)
+        val copy = reloaded.chat.fork(reloaded.chat.answer.id, emptySet()) { it }!!
+        assertEquals(reloaded.chat.reports, copy.reports)
+        assertFalse(copy.turnAccess().canDirect)
+        val fork = sessions.acquire(copy.id)
+        fork.initialize(load = { copy })
+        val turn = factory(fork).createContext(settings.chatInputs(copy), copy,
+            live = { settings.liveTurn(copy, checkNotNull(copy.config)) })
+        assertFalse(collaboration.executors(fork, copy.turnAccess(), turn).any { it.name == ASSIGN_SESSION })
+        assertNull(collaboration.dispatch(fork))
+    }
+
+    @Test fun `switch away and back cannot revive a pending report`() = fixture {
+        allow()
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        val original = a.chat.messageNodes[1]
+        a.update { it.editMessage(original.selectedId, text("different task")) }
+        a.update { it.selectBranch(original.id, original.selectIndex) }
+        assertEquals(original.selectedId, a.chat.messageNodes[1].selectedId)
+        a.inbox.resume()
+        assertNull(collaboration.dispatch(a))
+        drain()
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(a.chat.reports.isEmpty())
+    }
+
+    @Test fun `excluded final response cannot be copied from an earlier snapshot after reinclude`() = fixture {
+        allow()
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        val final = b.chat.answer.originals.filterIsInstance<ModelResponse>().last().id
+        val state = b.chat.contextState
+        b.update { it.copy(contextState = state.copy(excludedMessages = setOf(final))) }
+        b.update { it.copy(contextState = state) }
+        a.inbox.resume()
+        assertNull(collaboration.dispatch(a))
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `queued personal topic has priority and prevents a pending report taking over`() = fixture {
+        allow()
+        beforeStart = { a.enqueuePersonal(QueuedInput(Uuid.random(), text("other topic"), true)) }
+        send(); drain()
+        assertTrue(a.chat.reports.isEmpty())
+        val message = (a.inbox.takeNext() as InboxTurn.Message).message
+        a.submittingMessage = message
+        a.commitQueuedMessage(message)
+        assertNull(collaboration.dispatch(a))
+        assertEquals(InputOrigin.User, a.chat.turnAccess().origin)
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `late stop for the previous assignment cannot stop the next one`() = fixture {
+        allow(2, 3)
+        var first: WorkStop? = null
+        beforeResponse = { if (it == b.id && first == null) first = collaboration.stopTarget(b.chat.order) }
+        script = { id, step -> if (id == a.id && step == 3) listOf(
+            ASSIGN_SESSION to """{"target":"B","task":"another","deliverable":"checked"}""",
+        ) else null }
+        var checked = false
+        afterFence = { saved ->
+            if (saved.id == b.id && saved.messageNodes.size == 4 && !checked) {
+                checked = true
+                assertFalse(collaboration.stopConfirmed(checkNotNull(first)))
+                assertTrue(b.getJob()?.isActive == true && !b.inbox.state.value.paused)
+            }
+        }
+        send(); drain()
+        assertTrue(checked)
+        assertEquals(2, requests.getValue(b.id).size)
+        assertEquals(2, a.chat.reports.size)
+    }
+
+    @Test fun `revocation followed by renewed grant does not authorize a late exit`() = fixture {
+        val old = allow()
+        waitForBuild()
+        send(); drain()
+        collaboration.revoke(a.id, old)
+        allow()
+        receipt.exited(exited)
+        drain()
+        assertEquals(3, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(b.inbox.state.value.items.isEmpty())
+    }
+
+    @Test fun `worker personal opening takes over before a background exit`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        b.commitQueuedMessage(QueuedMessage(parts = text("private change")))
+        receipt.exited(exited)
+        drain()
+        assertEquals(3, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(a.chat.reports.isEmpty())
+    }
+
+    @Test fun `stop while waiting never resumes the worker or the sender`() = fixture {
+        allow()
+        waitForBuild()
+        send(); drain()
+        b.stop()
+        receipt.exited(exited)
+        b.inbox.resume()
+        assertNull(collaboration.dispatch(b))
+        drain()
+        assertEquals(3, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+    }
+
+    @Test fun `change of director endpoint before delivery cannot redirect result`() = fixture {
+        allow()
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        a.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+        a.inbox.resume()
+        collaboration.dispatch(a)
+        drain()
+        assertTrue(a.chat.reports.isEmpty())
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(collaboration.issues(a.id).isNotEmpty())
     }
 }

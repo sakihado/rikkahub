@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import me.rerere.ai.agent.LocalInvocation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -101,7 +103,8 @@ data class BackgroundShellLogTail(
  * AI 在工作区里启动的后台命令, 按会话归属: 模型只能读取和终止自己会话启动的命令。
  *
  * 命令自行结束时把结束通知发到会话收件箱 (见 [ConversationInbox]), 模型不需要轮询;
- * 模型在通知送达前已经读过结果或终止了命令时撤回。
+ * 模型在通知送达前已经读过结果或终止了命令时撤回。协作调用从启动时绑定独立的
+ * [ShellReceipt]，退出、读完与失联都只到该接收口，不再投一份普通通知。
  *
  * 任务只保存在内存里, 进程随应用进程一起结束, 应用重启后不再存在。
  * 有命令在运行时由 [BackgroundShellForegroundService] 让进程留在前台。
@@ -110,7 +113,7 @@ class BackgroundShellManager(
     private val context: Context,
     private val workspaceRepository: WorkspaceRepository,
 ) {
-    private class Handle(val command: WorkspaceBackgroundCommand) {
+    private class Handle(val command: WorkspaceBackgroundCommand, val receipt: ShellReceipt?) {
         val exited = CompletableDeferred<Unit>()
 
         @Volatile
@@ -157,7 +160,7 @@ class BackgroundShellManager(
             logPath = backgroundCommand.logPath,
             startedAt = System.currentTimeMillis(),
         )
-        val handle = Handle(backgroundCommand)
+        val handle = Handle(backgroundCommand, CollaborationShell.claim(id))
         handles[id] = handle
         _tasks.update { it + (id to task) }
         BackgroundShellForegroundService.acquire(context, id, conversationId)
@@ -183,11 +186,16 @@ class BackgroundShellManager(
         }
         return readMutex.withLock {
             // 先取状态再读日志: 状态已是结束时, 读到的就是全部输出
-            val finished = handle.exited.isCompleted
+            val observed = requireTask(conversationId, id)
+            // An exit racing the read belongs to the notification unless this read can
+            // actually attest to the entire output. Do not pair an old slice with a new status.
+            val finished = if (handle.receipt == null) handle.exited.isCompleted
+                else observed.status != BackgroundShellStatus.RUNNING
             val (output, skipped) = withContext(Dispatchers.IO) { readNewOutput(handle, finished) }
             // 模型已经读到了全部输出, 结束通知就不用再发了
-            if (finished) withdrawNotice(conversationId, id)
-            BackgroundShellOutput(requireTask(conversationId, id), output, skipped)
+            if (finished) withdrawNotice(conversationId, id, handle)
+            val current = requireTask(conversationId, id)
+            BackgroundShellOutput(if (handle.receipt == null) current else observed, output, skipped)
         }
     }
 
@@ -196,7 +204,7 @@ class BackgroundShellManager(
         terminate(handle)
         withTimeoutOrNull(KILL_EXIT_WAIT_MS) { handle.exited.await() }
         // 模型自己终止的命令不发结束通知
-        withdrawNotice(conversationId, id)
+        withdrawNotice(conversationId, id, handle)
         return requireTask(conversationId, id)
     }
 
@@ -238,7 +246,7 @@ class BackgroundShellManager(
         val ids = _tasks.value.values.filter(predicate).map { it.id }.toSet()
         if (ids.isEmpty()) return emptyList()
         _tasks.update { it - ids }
-        return ids.mapNotNull(handles::remove)
+        return ids.mapNotNull(handles::remove).onEach { it.receipt?.lost() }
     }
 
     private suspend fun killAll(predicate: (BackgroundShellTask) -> Boolean) {
@@ -288,7 +296,8 @@ class BackgroundShellManager(
                 else -> buildNotice(context, task, tail)
             }?.let { BackgroundShellNoticeEvent.Posted(task.conversationId, noticeKey(id), it) }
         }
-        notice?.let(_noticeEvents::tryEmit)
+        if (handle.receipt != null) handle.receipt.exited(notice?.notice)
+        else notice?.let(_noticeEvents::tryEmit)
         handle.exited.complete(Unit)
         BackgroundShellForegroundService.release(context, id)
     }
@@ -305,8 +314,9 @@ class BackgroundShellManager(
         return bytes.decodeToString(0, length) to skipped
     }
 
-    private fun withdrawNotice(conversationId: Uuid, id: String) {
-        _noticeEvents.tryEmit(BackgroundShellNoticeEvent.Withdrawn(conversationId, noticeKey(id)))
+    private suspend fun withdrawNotice(conversationId: Uuid, id: String, handle: Handle) {
+        if (handle.receipt != null) handle.receipt.consumed(currentCoroutineContext()[LocalInvocation])
+        else _noticeEvents.tryEmit(BackgroundShellNoticeEvent.Withdrawn(conversationId, noticeKey(id)))
     }
 
     private fun requireTask(conversationId: Uuid, id: String): BackgroundShellTask =

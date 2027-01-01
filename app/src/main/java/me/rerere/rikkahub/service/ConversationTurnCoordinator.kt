@@ -35,7 +35,6 @@ import kotlinx.coroutines.completeWith
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
-import me.rerere.ai.core.Tool
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.ai.ui.ToolApprovalState
@@ -621,8 +620,7 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val assignment = collaboration.toolFor(session, access, turn)
-            val executors = turn.executorsForTurn(!access.canDirect, assignment)
+            val executors = collaboration.executors(session, access, turn)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
@@ -733,10 +731,10 @@ internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarg
     return copy(firstChatModels = firstChatModels + (preset to actual))
 }
 
-internal fun ChatTurnContext.executorsForTurn(restricted: Boolean, assignment: Tool? = null) =
-    executorTools(if (restricted) allDebugTools else emptySet()).let { tools ->
-        if (restricted || assignment == null || tools.any { it.name == assignment.name }) tools
-        else (tools + assignment).sortedBy { it.name }
+/** Only the process-local collaboration owner may install these executors. */
+internal fun ChatTurnContext.executorsForTurn(restricted: Boolean) =
+    executorTools(if (restricted) allDebugTools else emptySet()).filterNot {
+        it.name == ASSIGN_SESSION || it.name == WAIT_BACKGROUND || it.name == END_COLLABORATION
     }
 
 internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Settings, send: String?, edit: String?) {
@@ -747,7 +745,9 @@ internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Setting
 
 /** Read the opening input of the actual reply, including an early regenerated node. The
  * permission to dispatch *another* conversation never comes from an approval receipt. */
-internal class TurnAccess(val origin: InputOrigin?, diagnostic: Boolean) {
+internal class TurnAccess(
+    val origin: InputOrigin?, val opening: Uuid?, val diagnostic: Boolean, val regenerated: Boolean,
+) {
     val canDirect = !diagnostic && origin == InputOrigin.User
 }
 
@@ -760,5 +760,5 @@ internal fun Conversation.turnAccess(
     val continued = if (regenerate == null) messageNodes.getOrNull(position)?.selectedCandidate else null
     val origin = opening?.inputOrigin.takeIf { continued == null ||
         !continued.questionRemoved && continued.questionId == opening?.id }
-    return TurnAccess(origin, diagnostic != null || continued?.execution?.diagnostic == true)
+    return TurnAccess(origin, opening?.id, diagnostic != null || continued?.execution?.diagnostic == true, regenerate != null)
 }

@@ -129,7 +129,7 @@ internal class OriginalStep(
         hooks.onCheckpoint(OriginalCheckpoint(records))
     }
 
-    suspend fun accept(response: UIMessage, sent: List<UIMessage>) {
+    suspend fun accept(response: UIMessage, sent: List<UIMessage>, outputLimit: Boolean) {
         var question: ReplayQuestion? = null
         for (message in sent) question = message.advanceQuestion(question)
         val budget = DelegationBudget(execution.candidate(), currentCoroutineContext()[DelegatedRun] != null)
@@ -150,7 +150,7 @@ internal class OriginalStep(
             step.id, blocks, response.usage, response.annotations, protocolId, checkNotNull(attempt).id,
             response.lastUsage, response.windowKey, response.estimatedInput, response.newInputMedia,
             replayInput = question?.last, withoutInput = question == null,
-            replayGroup = question?.group,
+            replayGroup = question?.group, outputLimit = outputLimit,
         )
         hooks.onCheckpoint(OriginalCheckpoint(listOf(accepted)))
     }

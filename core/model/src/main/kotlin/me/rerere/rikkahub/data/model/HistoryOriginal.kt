@@ -36,8 +36,23 @@ sealed interface InputOrigin {
     ) : InputOrigin
 
     @Serializable @SerialName("report")
-    data class Report(val assignment: Assignment) : InputOrigin
+    data class Report(
+        val assignment: Assignment,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val result: ReportSource? = null,
+    ) : InputOrigin
 }
+
+/** Evidence for the single returned result, not authority to continue the other conversation. */
+@Serializable
+data class ReportSource(
+    val opening: Uuid,
+    val reply: Uuid?,
+    val execution: Uuid?,
+    val response: Uuid?,
+    val reason: me.rerere.ai.ui.AssistantStopReason,
+)
 
 /** The opening input has its candidate's ID. Inside an answer this is a supplement or a runtime notice. */
 @Serializable
@@ -125,6 +140,11 @@ data class ModelResponse(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val replayGroup: String? = null,
+    // A text-only step can be adopted for local reading even when the provider explicitly
+    // cut it short. Loop completion alone is then insufficient evidence for a work report.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val outputLimit: Boolean = false,
 ) : HistoryOriginal
 
 /** A human decision is already evidence before a tool produces any output. Never an execution grant. */

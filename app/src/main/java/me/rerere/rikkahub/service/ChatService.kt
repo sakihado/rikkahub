@@ -115,6 +115,7 @@ internal class ChatService(
         },
         onGenerationFinished = ::onSessionGenerationFinished,
         onSessionRemoved = { id -> postTurnCoordinator.onSessionRemoved(id) },
+        onHistoryChange = { before, after -> collaboration.historyChanged(before, after) },
     )
 
     internal val nodeFavorites = ConversationFavorites(sessionManager, favorites)
@@ -214,7 +215,7 @@ internal class ChatService(
         requestFactory = requestFactory,
         sessionManager = sessionManager,
         conversationStore = conversationStore,
-        turnEngine = TurnEngine(),
+        turnEngine = TurnEngine(collaboration::settled),
         collaboration = collaboration,
         acp = AcpTurnHost { workspaceRepository.acpTarget(it) },
         diagnostics = diagnostics,
@@ -236,7 +237,10 @@ internal class ChatService(
         },
     )
 
-    fun cleanup() = runCatching { sessionManager.cleanup() }
+    fun cleanup() = runCatching {
+        collaboration.clear()
+        sessionManager.cleanup()
+    }
 
     init {
         conversationStore.startStartupMaintenance()
@@ -766,7 +770,7 @@ internal class ChatService(
         val session = sessionManager.get(conversationId) ?: return null
         synchronized(session) {
             if (!session.canStartNextTurn || session.submittingMessage != null) return null
-            return when (val next = session.inbox.takeNext() ?: return null) {
+            return when (val next = session.inbox.takeNext() ?: return collaboration.dispatch(session)) {
                 is InboxTurn.Message -> {
                     session.submittingMessage = next.message
                     turnCoordinator.sendQueuedMessage(session, next.message)

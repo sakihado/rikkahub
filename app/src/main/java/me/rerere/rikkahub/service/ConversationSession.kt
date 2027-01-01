@@ -9,7 +9,6 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import me.rerere.ai.agent.LocalInvocation
-import me.rerere.rikkahub.data.model.InputOrigin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -160,6 +159,7 @@ class ConversationSession(
     private val store: ConversationStore,
     private val onIdle: (Uuid) -> Unit,
     private val onGenerationFinished: (Uuid, Throwable?) -> Unit = { _, _ -> },
+    private val onHistoryChange: (Conversation, Conversation?) -> Unit = { _, _ -> },
 ) {
     // Only confirmed edits, checkpoints and terminal messages enter the write path.
     private val _committed = MutableStateFlow(initial)
@@ -189,22 +189,21 @@ class ConversationSession(
     /** Tool arguments cannot name a sender or mint a dispatch. Verify both the active slot and
      * its durable local call, not the provider ID or a matching historical tool card. */
     @Synchronized
-    internal fun assignment(
-        invocation: LocalInvocation, grant: Uuid, receiver: Uuid, bound: ExecutionSource,
-    ): InputOrigin.Assignment? {
+    internal fun controlledCall(
+        invocation: LocalInvocation, grant: Uuid, opening: Uuid, name: String, bound: ExecutionSource,
+    ): SupplementTarget? {
         val turn = activeReply ?: return null
         val site = turn.target ?: return null
         if (turn.settled || turn.incarnation != incarnation || turn.slot != jobToken || getJob()?.isActive != true ||
             invocation.replyId != site.replyId || site.run.diagnostic || site.run.conversationId != id ||
             !site.run.source.sameTarget(bound)) return null
         val chat = committed.value
-        if (!chat.owns(site) || !chat.turnAccess().canDirect) return null
+        if (!chat.owns(site) || chat.messageNodes[site.run.position - 1].selectedId != opening) return null
         val call = chat.replyNode?.selectedCandidate?.calls?.get(invocation.callId) ?: return null
         if (call.retired || !call.unknown || call.dispatch?.executionId != site.run.id ||
-            call.declaration.name != ASSIGN_SESSION || call.declaration.executionScope != grant.toString() ||
+            call.declaration.name != name || call.declaration.executionScope != grant.toString() ||
             lastWritten.replyNode?.selectedCandidate?.calls?.get(invocation.callId) != call) return null
-        return InputOrigin.Assignment(grant, id, site.replyId, site.run.id,
-            site.run.branchKey, invocation.callId, receiver)
+        return site
     }
 
     /** Verify real execution ownership for a delegated call without clearing display retired flags. */
@@ -395,6 +394,9 @@ class ConversationSession(
         val before = committed.value
         inMemoryRemoved += diffRemovedReferences(before, updated)
         if (clearPreview) baseVersion++
+        if (before.messageNodes !== updated.messageNodes || before.contextState.excludedMessages != updated.contextState.excludedMessages) {
+            onHistoryChange(before, updated)
+        }
         _committed.value = updated
         if (clearPreview) _preview.value = null
         // StateFlow keeps the old instance for an equal value. Use that very instance as the
@@ -878,6 +880,9 @@ class ConversationSession(
                 // While SQL ran, the owner may have switched a branch, settled a reply,
                 // edited attachments or changed unrelated metadata. Never replace that snapshot.
                 val live = committed.value
+                if (live.contextState.excludedMessages != persisted.contextState.excludedMessages) {
+                    onHistoryChange(live, persisted)
+                }
                 if (live === base) {
                     _committed.value = persisted
                 } else {
@@ -1097,6 +1102,7 @@ class ConversationSession(
                     _liveSupplementStep.value = null
                     baseVersion++
                     incarnation++
+                    onHistoryChange(committed.value, null)
                     deleted = !existsInDatabase
                     submittingMessage = null
                     inbox.state.value.items.forEach { inbox.remove(it.id) }
@@ -1206,8 +1212,24 @@ class ConversationSession(
     @Synchronized
     internal fun stop(expected: Uuid? = null): List<Job> {
         if (expected != null && expected != jobToken) return emptyList()
+        onHistoryChange(committed.value, null)
         inbox.pause()
         return cancelJobs()
+    }
+
+    @Synchronized
+    internal fun runningFor(opening: Uuid): Uuid? {
+        val reply = activeReply ?: return null
+        return jobToken?.takeIf { it == reply.slot && !reply.settled && committed.value.turnAccess().opening == opening }
+    }
+
+    /** A separately confirmed stop addresses just the observed job, never its predecessors or successors. */
+    @Synchronized
+    internal fun stopWork(opening: Uuid, expected: Uuid): Job? {
+        if (runningFor(opening) != expected) return null
+        onHistoryChange(committed.value, null)
+        inbox.pause()
+        return currentJob?.also { it.cancel() }
     }
 
     @Synchronized

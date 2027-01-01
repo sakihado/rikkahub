@@ -43,11 +43,17 @@ data class QueuedMessage(
     // Direct handoff only: never exposed as an editable or restorable queue item.
     internal val assignment: InputOrigin.Assignment? = null,
     internal val savedPersonal: Boolean = false,
+    internal val delivery: HistoryInput? = null,
 ) : InboxItem {
     val debugRequestId get() = diagnostic?.send
     val editedBy get() = diagnostic?.edit
-    val isDelegated get() = diagnostic != null || assignment != null
+    val isDelegated get() = diagnostic != null || assignment != null || delivery != null
     init {
+        if (delivery != null) {
+            require(delivery.origin is InputOrigin.Report || delivery.origin == InputOrigin.Runtime)
+            require(id == delivery.id && parts == delivery.parts && assignment == null && answer &&
+                !savedPersonal && diagnostic == null && reply == null)
+        }
         if (assignment != null) require(id == assignment.call && answer && !savedPersonal && diagnostic == null && reply == null)
     }
     internal fun durable(): QueuedInput? {
@@ -58,7 +64,7 @@ data class QueuedMessage(
 }
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
-internal fun QueuedMessage.asHistoryInput() = HistoryInput(
+internal fun QueuedMessage.asHistoryInput() = delivery ?: HistoryInput(
     origin = assignment ?: diagnostic?.let { InputOrigin.Delegated(it.edit ?: it.send) } ?: InputOrigin.User,
     parts = parts,
     id = id,

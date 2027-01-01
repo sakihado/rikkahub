@@ -74,7 +74,7 @@
 
 **入口**：`LocalExecutionTarget`、`LocalTurnBinding`、`InputObservation`、`ConversationOptions`、`ChatRequestFactory.createContext`、`ChatToolFactory`、`LocalTurnScope`，追至 `ConversationTurnCoordinator.executorsForTurn` 和 `resumeTarget`。换模、重试和审批按原目标复核，影响真实请求及回放的变化进入请求身份与计量校准判断。撤下 `gatewayActive` 的跨层裁决及用 `supportsFunctions` 代替实际工具需求的旧分支。
 
-- 实现上表的纯决策和主请求装配。普通聊天计入常驻函数，仅搜索在注册前禁止函数，最终表与执行、恢复、声明一致。特别核对工厂后追加的 `SessionCollaboration.toolFor`、轻量委派和受限执行：不能绕过本轮限制，也不能给其他来源升级权限。分离路径的实际搜索执行由 G04 接通。
+- 实现上表的纯决策和主请求装配。普通聊天计入常驻函数，仅搜索在注册前禁止函数，最终表与执行、恢复、声明一致。特别核对工厂后的 `SessionCollaboration.executors`（D02 时的 `toolFor`）、轻量委派和受限执行：不能绕过本轮限制，也不能给其他来源升级权限。分离路径的实际搜索执行由 G04 接通。
 - 「本轮仅搜索」跟本次明确发送的输入，不是会话级的下次布尔值。沿 `ConversationAction.Send` → `QueuedInput` / `QueuedMessage` → `commitQueuedMessage` 核对接受、编辑、撤回、重启暂停及一次性交接。现有队列用序列化 `payload`，优先兼容增量表达，不存完整模型、凭据或执行授权。原模型仍按开轮选择，绑定后同轮重试不丢限制；不能满足时明确阻止误发，不改投外部搜索或悄悄恢复函数。通知、补充、代发和下一条输入不能消费或继承该意图。
 
 **验证**：纯规则覆盖业务表；再用 `ConversationConfigTest`、`ChatRequestFactoryBindingTest`、`SessionCollaborationTest`、`ConversationInboxTest` 对照两条同文输入、队首提交失败、重开手动恢复、已有派工授权和下一轮恢复。看最终出站、可派发工具和实际调用次数。用 `LocalExecutionTargetTest`、`ProtocolReplayBudgetTest` 补 G02 的宿主路径，验证覆盖连接、跨渠道继续、预算及恢复一致。

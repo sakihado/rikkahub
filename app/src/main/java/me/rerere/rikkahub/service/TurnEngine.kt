@@ -14,6 +14,7 @@ import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.rikkahub.data.ai.selectStep
 import me.rerere.rikkahub.data.ai.canResumeOriginal
 import me.rerere.rikkahub.data.model.selectedCandidate
+import me.rerere.rikkahub.data.model.execution
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.core.MessageRole
@@ -187,7 +188,9 @@ internal fun replyTargetOf(conversation: Conversation, regenerateNodeId: Uuid?):
  * Reduces structured [TurnEvent]s sequentially into [ConversationSession]:
  * `beginReply -> showPreview -> checkpoint / observeReply -> finishGeneration`.
  */
-internal class TurnEngine {
+internal class TurnEngine(
+    private val onTerminal: (ConversationSession, Uuid, TurnOutcome) -> Unit = { _, _, _ -> },
+) {
     suspend fun runTurn(
         session: ConversationSession,
         turnId: String,
@@ -205,6 +208,18 @@ internal class TurnEngine {
         var active: ReplyTurn? = null
         var senderName = ""
         var savedInFinally = false
+        var terminalPublished = false
+        fun publishTerminal(outcome: TurnOutcome) {
+            if (terminalPublished || regenerateNodeId != null || outcome is TurnOutcome.AwaitingApproval ||
+                outcome == TurnOutcome.Paused) return
+            val opening = active?.target?.let { site ->
+                session.committed.value.messageNodes.getOrNull(site.run.position)?.selectedCandidate
+                    ?.takeIf { it.id == site.replyId && it.execution == site.run }?.questionId
+            } ?: if (active?.target == null) confirmed?.messageNodes?.lastOrNull()?.selectedId else null
+            if (opening == null) return
+            terminalPublished = true
+            onTerminal(session, opening, outcome)
+        }
         callbacks.onTurnAccepted(turnId, stage)
         session.resetReplyId(breakpoint?.id ?: claim?.message?.id)
         try {
@@ -340,6 +355,9 @@ internal class TurnEngine {
                     session.processingStatus.value = null
                     val finished = session.finishGeneration(checkNotNull(active))
                     savedInFinally = true
+                    // Observers and auxiliary post-processing can fail independently of the
+                    // durable answer. Do not make either of them the source of a result.
+                    finishReason?.let { publishTerminal(it.toTurnOutcome()) }
                     callbacks.onGenerationSaved(turnId, finished, senderName)
                 }
             }
@@ -358,6 +376,9 @@ internal class TurnEngine {
             withContext(NonCancellable) {
                 try {
                     session.persistInterruption(active, AssistantStopReason.CANCELLED)
+                    // Explicit Stop has already detached the assignment. A different kind
+                    // of interruption may report only a confirmed cancellation.
+                    publishTerminal(TurnOutcome.Cancelled(stage))
                 } catch (_: Exception) {
                 }
             }
@@ -385,6 +406,7 @@ internal class TurnEngine {
             }
             val failed = TurnOutcome.Failed(e, stage, resumeId, savedInFinally)
             session.recordFailure(owner, failed.terminal(turnId))
+            publishTerminal(failed)
             callbacks.onOutcome(turnId, failed, generatedReplyId)
             return failed
         }

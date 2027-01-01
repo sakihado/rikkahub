@@ -40,6 +40,18 @@ class HistoryCandidateTest {
         assertThrows(IllegalArgumentException::class.java) { answer.copy(originals = listOf(step, response.copy(blocks = parallel))) }
     }
 
+    @Test fun `existing response and report bytes require no backfill or new authority`() {
+        val wire = JsonInstant.encodeToString(response)
+        assertFalse("outputLimit" in wire)
+        assertFalse(JsonInstant.decodeFromString<ModelResponse>(wire).outputLimit)
+        val order = InputOrigin.Assignment(Uuid.random(), Uuid.random(), answer.id, step.executionId,
+            "branch", call.id, Uuid.random())
+        val old = """{"assignment":${JsonInstant.encodeToString(order)}}"""
+        val decoded = JsonInstant.decodeFromString<InputOrigin.Report>(old)
+        assertEquals(InputOrigin.Report(order), decoded)
+        assertEquals(old, JsonInstant.encodeToString(decoded))
+    }
+
     @Test fun `only actual user supplements bind once in order to a step of this answer`() {
         val input = HistoryInput(InputOrigin.User, listOf(UIMessagePart.Text("same")))
         val next = input.copy(id = Uuid.random())

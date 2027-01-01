@@ -172,6 +172,7 @@ internal class AgentLoop(
             committedPartCount = 0,
         )
         var received = false
+        var outputLimit = false
         suspend fun send(retry: RetryPolicy): Pair<UIMessage, ExecutionSource> {
             // Both projections use the original executor table, even if a hook supplies other tools.
             val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
@@ -184,7 +185,9 @@ internal class AgentLoop(
             }
             // A terminal refusal is not a network failure. Do this outside the network
             // retry, before finishStep can save media or the step can acquire local calls.
-            checkToolTermination(output, base, reason)
+            val termination = request.providerSetting.requestProtocol().toolTermination(reason)
+            checkToolTermination(output, base, reason, termination)
+            outputLimit = termination == ToolTermination.TRUNCATED
             return output to source
         }
         val (generated, source) = try {
@@ -259,7 +262,7 @@ internal class AgentLoop(
             stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
         )
         if (selected == null) checkpoint(accepted) else {
-            selected.accept(accepted, step.messages)
+            selected.accept(accepted, step.messages, outputLimit)
             message = checkNotNull(execution).display()
         }
     }
@@ -378,9 +381,9 @@ internal class AgentLoop(
         return checked
     }
 
-    private fun checkToolTermination(result: UIMessage, base: UIMessage, reason: String?) {
+    private fun checkToolTermination(result: UIMessage, base: UIMessage, reason: String?, termination: ToolTermination) {
         if (result.parts.subList(base.parts.size, result.parts.size).none { it.needsLocalHandling() }) return
-        when (request.providerSetting.requestProtocol().toolTermination(reason)) {
+        when (termination) {
             ToolTermination.COMPLETE -> Unit
             ToolTermination.REJECTED -> error("Model did not complete tool generation: ${reason?.take(80)}")
             ToolTermination.TRUNCATED -> throw TruncatedToolStep(base.copy(
