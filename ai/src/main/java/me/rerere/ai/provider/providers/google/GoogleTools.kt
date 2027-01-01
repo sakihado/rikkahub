@@ -1,12 +1,15 @@
 package me.rerere.ai.provider.providers.google
 
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.GoogleCompatibility
 import me.rerere.ai.provider.GoogleToolEncoding
 import me.rerere.ai.provider.ProviderProtocol
@@ -14,12 +17,16 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.util.json
+import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.removeElements
 
-// Both spellings are in use on Google endpoints and proxies. Custom options must not
-// replace the selected tools, history or system instruction, or enable remote state.
-private val googleEnvelope = setOf(
-    "toolconfig", "tool_config", "systeminstruction", "system_instruction", "previousinteractionid", "previousresponseid",
+// The tool fragment owns both aliases, including custom restrictions. Never merge or
+// charge them a second time as generic generation overrides.
+private val toolConfigKeys = setOf("toolconfig", "tool_config")
+private val invocationFlags = setOf("includeserversidetoolinvocations", "include_server_side_tool_invocations")
+private val callingKeys = setOf("functionCallingConfig", "function_calling_config")
+private val googleEnvelope = toolConfigKeys + setOf(
+    "systeminstruction", "system_instruction", "previousinteractionid", "previousresponseid",
 )
 private val googleNoCache = googleEnvelope + setOf("cachedcontent", "cached_content")
 private val googleInteractionsReserved = googleNoCache + "store"
@@ -49,7 +56,6 @@ internal fun GoogleCompatibility.toolFields(params: TextGenerationParams): JsonO
     validateTools(params)
     val functions = params.tools
     val builtIns = params.builtInTools
-    if (functions.isEmpty() && builtIns.isEmpty()) return@buildJsonObject
     val interactions = protocol == ProviderProtocol.GOOGLE_INTERACTIONS
     fun declaration(tool: Tool) = buildJsonObject {
         if (interactions) put("type", "function")
@@ -58,7 +64,7 @@ internal fun GoogleCompatibility.toolFields(params: TextGenerationParams): JsonO
         val schema = json.encodeToJsonElement(tool.parameters())
         put("parameters", if (interactions) schema else schema.removeElements(unsupportedSchemaFields))
     }
-    putJsonArray("tools") {
+    if (functions.isNotEmpty() || builtIns.isNotEmpty()) putJsonArray("tools") {
         if (interactions) {
             functions.forEach { add(declaration(it)) }
         } else if (functions.isNotEmpty()) {
@@ -77,15 +83,55 @@ internal fun GoogleCompatibility.toolFields(params: TextGenerationParams): JsonO
             })
         }
     }
-    if (functions.isNotEmpty() && builtIns.isNotEmpty()) {
-        when (toolConfigEncoding) {
-            GoogleToolEncoding.STANDARD -> put("toolConfig", buildJsonObject {
-                put("includeServerSideToolInvocations", true)
-            })
-            GoogleToolEncoding.SNAKE_CASE -> put("tool_config", buildJsonObject {
-                put("include_server_side_tool_invocations", true)
-            })
-            null -> Unit
+    val mixed = functions.isNotEmpty() && builtIns.isNotEmpty()
+    putToolConfig(params.customBody, toolConfigEncoding.takeIf { mixed }, interactions)
+}
+
+/** Only the opt-in belongs to the encoder. Keep the first user spelling when no opt-in
+ * is needed, and recursively merge both aliases into a single object, never a scalar. */
+private fun JsonObjectBuilder.putToolConfig(
+    customBody: List<CustomBody>,
+    encoding: GoogleToolEncoding?,
+    interactions: Boolean,
+) {
+    var customKey: String? = null
+    val fields = mutableListOf<CustomBody>()
+    for ((key, value) in customBody) {
+        if (key.lowercase() !in toolConfigKeys || value !is JsonObject) continue
+        for ((name, field) in value) {
+            if (name.lowercase() in invocationFlags) continue
+            if (customKey == null) customKey = if ('_' in key) "tool_config" else "toolConfig"
+            fields += CustomBody(name, field)
+        }
+    }
+    val (key, flag) = when (encoding) {
+        GoogleToolEncoding.STANDARD -> "toolConfig" to "includeServerSideToolInvocations"
+        GoogleToolEncoding.SNAKE_CASE -> "tool_config" to "include_server_side_tool_invocations"
+        null -> (customKey ?: return) to null
+    }
+    val (restrictions, other) = fields.partition { it.key in callingKeys }
+    if (interactions) {
+        require(restrictions.isEmpty()) { "Interactions cannot apply generateContent function calling restrictions" }
+        return
+    }
+    val base = buildJsonObject {
+        if (flag != null) put(flag, true)
+        if (restrictions.isNotEmpty()) put(restrictions.first().key, mergeRestrictions(restrictions))
+    }
+    put(key, base.mergeCustomBody(other))
+}
+
+// The model and assistant can use different spellings. Never let a last-write win
+// silently replace NONE or widen a function allowlist. Keep the original field names.
+private fun mergeRestrictions(entries: List<CustomBody>): JsonObject = buildJsonObject {
+    val seen = mutableMapOf<String, JsonElement>()
+    for (entry in entries) {
+        val fields = entry.value
+        require(fields is JsonObject) { "Google functionCallingConfig must be an object" }
+        for ((name, value) in fields) {
+            val previous = seen.putIfAbsent(name.replace("_", "").lowercase(), value)
+            require(previous == null || previous == value) { "Conflicting Google function calling restrictions: $name" }
+            if (previous == null) put(name, value)
         }
     }
 }

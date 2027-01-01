@@ -26,6 +26,7 @@ import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.json
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.project
@@ -107,6 +108,117 @@ class GoogleToolCombinationTest {
             val payload = StepRequest(input, params).measurementPayload(route.replayTarget(params))
             assertEquals("""{"cachedContent":"cache/ordinary"}""", payload.generationOptions)
         }
+    }
+
+    @Test
+    fun `ordinary Google preserves function restrictions in JSON and SSE`() = runTest {
+        checkRestrictions(ProviderSetting.Google(apiKey = "fixture"))
+    }
+
+    @Test
+    fun `Vertex preserves function restrictions in JSON and SSE without opting into signatures`() = runTest {
+        checkRestrictions(ProviderSetting.Google(apiKey = "fixture", vertexAI = true))
+    }
+
+    private suspend fun checkRestrictions(setting: ProviderSetting.Google) {
+        val wire = GoogleWire()
+        val configKeys = setOf("toolConfig", "tool_config")
+        for (stream in listOf(false, true)) for (selection in listOf(functions, mixed)) {
+            for (route in listOf(setting, setting.copy(normalTools = snake))) {
+                val base = wire.send(route, input, selection, stream)
+                val cost = StepRequest(input, selection).measurementPayload(route.replayTarget(selection))
+                    .bodyBytes(AndroidRequestFiles, exact = true)
+                val managed = when {
+                    selection === functions -> null
+                    route.normalTools == snake -> "tool_config"
+                    route.vertexAI -> null
+                    else -> "toolConfig"
+                }
+                for (key in configKeys) {
+                    val calling = if (key == "toolConfig") "functionCallingConfig" else "function_calling_config"
+                    val restriction = json.parseToJsonElement("""{"mode":"NONE"}""")
+                    val params = selection.copy(customBody = listOf(
+                        CustomBody(key, json.parseToJsonElement("""{"$calling":$restriction,"includeServerSideToolInvocations":false}""")),
+                        CustomBody(key, json.parseToJsonElement("""{"retrievalConfig":{"languageCode":"zh"},"include_server_side_tool_invocations":true}""")),
+                        CustomBody(if (key == "toolConfig") "tool_config" else "toolConfig", JsonPrimitive(false)),
+                    ))
+                    val packet = wire.send(route, input, params, stream)
+                    assertEquals(base.request.url, packet.request.url)
+                    assertEquals(stream, packet.request.url.encodedPath.endsWith(":streamGenerateContent"))
+                    assertEquals(route.vertexAI, packet.request.url.host == "aiplatform.googleapis.com")
+                    val body = packet.body
+                    assertEquals(base.body["tools"], body["tools"])
+                    assertEquals(setOf(managed ?: key), body.keys.intersect(configKeys))
+                    val config = body.getValue(managed ?: key).jsonObject
+                    assertEquals(restriction, config[calling])
+                    assertEquals(JsonPrimitive("zh"), config.getValue("retrievalConfig").jsonObject["languageCode"])
+                    val flags = config - calling - "retrievalConfig"
+                    assertEquals(when (managed) {
+                        "toolConfig" -> mapOf("includeServerSideToolInvocations" to JsonPrimitive(true))
+                        "tool_config" -> mapOf("include_server_side_tool_invocations" to JsonPrimitive(true))
+                        else -> emptyMap()
+                    }, flags)
+                    val payload = StepRequest(input, params).measurementPayload(route.replayTarget(params))
+                    assertEquals(JsonObject(body.filterKeys { it == "tools" || it in configKeys }), json.parseToJsonElement(payload.schema))
+                    assertTrue(payload.generationOptions.isEmpty())
+                    assertEquals(packet.bytes - base.bytes, payload.bodyBytes(AndroidRequestFiles, exact = true) - cost)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `both config aliases contribute to one allowlist without enabling invocations or overriding history`() = runTest {
+        val wire = GoogleWire()
+        val route = simulatedGoogle()
+        val params = functions.copy(customBody = listOf(
+            CustomBody("tool_config", json.parseToJsonElement("""{
+                "function_calling_config":{"mode":"ANY"}, "include_server_side_tool_invocations":true,
+                "retrievalConfig":{"latLng":{"latitude":31.2}}
+            }""")),
+            CustomBody("toolConfig", json.parseToJsonElement("""{
+                "functionCallingConfig":{"allowedFunctionNames":["save_weather"]}, "INCLUDESERVERSIDETOOLINVOCATIONS":true,
+                "retrievalConfig":{"latLng":{"longitude":121.5}}
+            }""")),
+            CustomBody("cachedContent", JsonPrimitive("foreign")), CustomBody("contents", JsonPrimitive("foreign")),
+        ))
+        val expected = json.parseToJsonElement("""{
+            "function_calling_config":{"mode":"ANY","allowedFunctionNames":["save_weather"]},
+            "retrievalConfig":{"latLng":{"latitude":31.2,"longitude":121.5}}
+        }""")
+        val body = wire.send(route, input, params).body
+        assertEquals(expected, body["tool_config"])
+        assertFalse("toolConfig" in body || "foreign" in body.toString())
+        val view = StepRequest(input, params).measurementPayload(route.replayTarget(params))
+        assertEquals(expected, json.parseToJsonElement(view.schema).jsonObject["tool_config"])
+        assertTrue(view.generationOptions.isEmpty())
+    }
+
+    @Test
+    fun `an ambiguous or unrepresentable function constraint fails before sending instead of relaxing it`() = runTest {
+        val wire = GoogleWire()
+        val route = ProviderSetting.Google(apiKey = "fixture")
+        fun camel(fields: String) = CustomBody("toolConfig", json.parseToJsonElement("""{"functionCallingConfig":$fields}"""))
+        fun snake(fields: String) = CustomBody("tool_config", json.parseToJsonElement("""{"function_calling_config":$fields}"""))
+        val none = camel("""{"mode":"NONE"}""")
+        val cases = listOf(
+            route to listOf(none, snake("""{"mode":"AUTO"}""")),
+            route to listOf(none, camel("null")),
+            route to listOf(camel("""{"mode":"ANY","allowedFunctionNames":["save_weather"]}"""),
+                snake("""{"allowed_function_names":[]}""")),
+            route.copy(useInteractionsApi = true) to listOf(none),
+        )
+        for ((target, overrides) in cases) {
+            val params = functions.copy(customBody = overrides)
+            val measured = runCatching { StepRequest(input, params).measurementPayload(target.replayTarget(params)) }
+            assertTrue(measured.exceptionOrNull() is IllegalArgumentException)
+            for (stream in listOf(false, true)) {
+                val failed = runCatching { wire.send(target, input, params, stream) }.exceptionOrNull()
+                assertTrue(failed is IllegalArgumentException)
+                assertEquals(measured.exceptionOrNull()?.message, failed?.message)
+            }
+        }
+        assertTrue(wire.packets.isEmpty())
     }
 
     @Test
