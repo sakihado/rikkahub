@@ -5,7 +5,8 @@ import me.rerere.ai.provider.reasoningOptions
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.localProblem
-import me.rerere.rikkahub.data.ai.searchUnavailable
+import me.rerere.rikkahub.data.ai.resolveTools
+import me.rerere.rikkahub.data.ai.ToolResolution
 import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.ai.subagent.displayLabel
 import me.rerere.rikkahub.service.acp.validAcpDirectory
@@ -26,6 +27,7 @@ class ConversationOptions internal constructor(
     val restore: List<Choice>,
     val environment: ToolEnvironment,
     val exposed: Exposure,
+    internal val resolution: ToolResolution,
     val shieldModes: Set<HostAccess>,
     val canEnableAcp: Boolean,
     val canGenerate: Boolean,
@@ -88,8 +90,9 @@ internal fun ConversationConfig.restoreChoices(): List<Choice> = buildList {
     entries(overrides.quickMessages) { Choice.Quick(it, null) }
 }
 
-internal fun ConversationConfig.searchUnavailable(resources: LocalResources) =
-    searchUnavailable(resources.search != null, resources.target?.capabilities)
+internal fun ConversationConfig.chatTools(resources: LocalResources, searchOnly: Boolean = false) =
+    // ChatToolFactory always registers conversation_history and session_state on a capable model.
+    resources.target.resolveTools(searchMode, resources.search != null, needsFunctions = true, searchOnly = searchOnly)
 
 private val SERVER_NAME = Regex("[a-zA-Z0-9]+")
 
@@ -111,8 +114,9 @@ internal fun Conversation.options(
     val capabilities = target?.capabilities
     val enabled = target != null
     val modelUnavailable = acp == null && !enabled && config.localProblem == null
-    val functions = capabilities?.supportsFunctions == true
-    val searchUnavailable = config.searchUnavailable(resources)
+    val resolution = config.chatTools(resources, inputs.searchOnly)
+    val functions = resolution.functions
+    val searchUnavailable = resolution.searchUnavailable
     val canHost = environment.workspaceReady && environment.localWorkspace && environment.hostSupported && acp == null
     val host = canHost && environment.hostReady && config.workspaceHostAccess
     val canAcp = environment.workspaceReady && environment.localWorkspace && !config.workspaceHostAccess && validAcpDirectory(workspaceCwd)
@@ -124,9 +128,10 @@ internal fun Conversation.options(
         reasons += "ACP 不使用本地模型与工具"
         if (acp.needsReset || !canAcp) reasons += "ACP 需要重置或重新选择工作区"
     } else if (modelUnavailable) reasons += "模型或渠道不可用，请重新选择"
-    else if (enabled && !functions) reasons += "当前模型不支持函数工具"
+    else if (enabled && capabilities?.supportsFunctions != true) reasons += "当前模型不支持函数工具"
     if (config.workspaceHostAccess && !host) reasons += "当前环境不支持宿主访问或尚未授权"
     if (searchUnavailable != null) reasons += searchUnavailable
+    if (resolution.suppressed.isNotEmpty()) reasons += "本轮工具组合无法提供：${resolution.suppressed.joinToString()}"
     val child = resources.child
     val local = config.localTools.filter { option ->
         val reason = when (option) {
@@ -159,10 +164,10 @@ internal fun Conversation.options(
         local = local,
         servers = if (functions) tools else emptyMap(),
         skills = if (functions) config.skills.intersect(environment.skills) else emptySet(),
-        search = if (searchUnavailable == null) config.searchMode else SearchMode.OFF,
+        search = resolution.search,
         searchUnavailable = searchUnavailable,
         workspace = functions && environment.workspaceReady,
-        host = enabled && host,
+        host = enabled && !inputs.searchOnly && host,
         memory = functions && resources.access.memoryId != null,
         history = functions && resources.access.historyScope != null,
         book = functions && capabilities?.book != null,
@@ -176,6 +181,7 @@ internal fun Conversation.options(
         restore = config.restoreChoices(),
         environment = environment,
         exposed = exposed,
+        resolution = resolution,
         shieldModes = modes,
         canEnableAcp = canAcp && canSwitch,
         canGenerate = if (acp == null) enabled else canAcp && !acp.needsReset && acp.backendId == me.rerere.rikkahub.data.model.AcpConfig.LOCAL,
@@ -184,6 +190,6 @@ internal fun Conversation.options(
         supportsBuiltInSearch = capabilities?.supportsBuiltInSearch == true,
         availableModels = inputs.models.keys,
         delegateLabel = child?.displayLabel(),
-        warnUnsupportedTools = enabled && !functions && (config.web || config.localTools.isNotEmpty() || config.servers.isNotEmpty() || config.skills.isNotEmpty()),
+        warnUnsupportedTools = enabled && capabilities?.supportsFunctions != true && (config.web || config.localTools.isNotEmpty() || config.servers.isNotEmpty() || config.skills.isNotEmpty()),
     )
 }

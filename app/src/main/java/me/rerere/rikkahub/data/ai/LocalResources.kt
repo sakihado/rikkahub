@@ -128,7 +128,10 @@ internal fun Settings.liveTurn(chat: Conversation, choices: ConversationConfig, 
 
 /** Picker-only catalogue facts. Running tools and retries never need the other models. */
 internal class ModelLabel(val id: Uuid, val displayName: String, val channel: String)
-internal class LocalOptions(val resources: LocalResources, val models: Map<Uuid, ModelLabel>, val canReapply: Boolean)
+internal class LocalOptions(
+    val resources: LocalResources, val models: Map<Uuid, ModelLabel>, val canReapply: Boolean,
+    val searchOnly: Boolean = false,
+)
 
 internal fun Settings.localOptions(chat: Conversation) = LocalOptions(
     localResources(chat),

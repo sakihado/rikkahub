@@ -247,6 +247,7 @@ class ChatRequestFactory internal constructor(
         regenerateNodeId: Uuid? = null,
         replyId: () -> Uuid? = { null },
         allowDelegation: Boolean = false,
+        searchOnly: Boolean = false,
         pendingStart: PendingTurnStart? = null,
     ): ChatTurnContext {
         val resources = inputs.resources
@@ -254,7 +255,7 @@ class ChatRequestFactory internal constructor(
         val scope = LocalTurnScope(resources, conversation)
         val role = scope.binding.role
         val capabilities = scope.binding.target.capabilities
-        val options = host.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
+        val options = host.options(LocalOptions(resources, emptyMap(), false, searchOnly), conversation, false, executing = !searchOnly)
         return ChatTurnContext(
             retry = inputs.retry,
             pendingStart = pendingStart,
@@ -492,7 +493,7 @@ internal fun ChatTurnContext.agentRequest(
 )
 
 internal fun ChatTurnContext.chatParams(stepTools: List<Tool>) =
-    scope.binding.params(stepTools, options?.exposed?.search ?: SearchMode.OFF)
+    scope.binding.params(stepTools, options?.resolution)
 
 /** Shared by planning and dispatch. No chat tools, OCR, workspace reminders or attachment parsing. */
 internal fun compressionMessages(messages: List<UIMessage>, prompt: String): List<UIMessage> {

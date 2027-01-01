@@ -200,6 +200,8 @@ internal class ConversationTurnCoordinator(
                     conversationStore.cleanupQueuedAttachments(queued)
                     return@launchGenerationJob
                 }
+                // Refuse an incompatible opening before consuming the durable row (including ACP).
+                if (queued.searchOnly) checkNotNull(source.config).chatTools(settings.localResources(source), searchOnly = true)
                 val previousIds = session.committed.value.messageNodes.mapTo(HashSet()) { it.selectedId }
                 val result = if (queued.answer && session.committed.value.config?.acp != null) {
                     acp.send(session, queued) { prepared ->
@@ -587,6 +589,7 @@ internal class ConversationTurnCoordinator(
                 regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
                 allowDelegation = access.canDirect,
+                searchOnly = access.searchOnly,
                 pendingStart = pendingStart,
             )
             if (firstSend && turn.bindingIsCurrent()) {
@@ -755,9 +758,9 @@ internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Setting
  * permission to dispatch *another* conversation never comes from an approval receipt. */
 internal class TurnAccess(
     val origin: InputOrigin?, val opening: Uuid?, val diagnostic: Boolean, val regenerated: Boolean,
-    val newDirectorGrant: Uuid?,
+    val newDirectorGrant: Uuid?, val searchOnly: Boolean = false,
 ) {
-    val canDirect = !diagnostic && origin == InputOrigin.User
+    val canDirect = !diagnostic && !searchOnly && origin == InputOrigin.User
 }
 
 internal fun Conversation.turnAccess(
@@ -771,5 +774,6 @@ internal fun Conversation.turnAccess(
     val origin = opening?.inputOrigin.takeIf { continued == null ||
         !continued.questionRemoved && continued.questionId == opening?.id }
     return TurnAccess(origin, opening?.id, diagnostic != null || continued?.execution?.diagnostic == true,
-        regenerate != null, grantAtStart.takeIf { reply == null && origin == InputOrigin.User })
+        regenerate != null, grantAtStart.takeIf { reply == null && origin == InputOrigin.User },
+        searchOnly = origin == InputOrigin.User && (opening?.originals?.singleOrNull() as? HistoryInput)?.searchOnly == true)
 }

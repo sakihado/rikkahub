@@ -46,11 +46,13 @@ data class QueuedMessage(
     internal val delivery: HistoryInput? = null,
     // Upper bound on eligibility, not authority. Neither durable() nor restore carries it.
     internal val submittedGrant: Uuid? = null,
+    val searchOnly: Boolean = false,
 ) : InboxItem {
     val debugRequestId get() = diagnostic?.send
     val editedBy get() = diagnostic?.edit
     val isDelegated get() = diagnostic != null || assignment != null || delivery != null
     init {
+        require(!searchOnly || savedPersonal && answer && !isDelegated)
         require(submittedGrant == null || !isDelegated)
         if (delivery != null) {
             require(delivery.origin is InputOrigin.Report || delivery.origin == InputOrigin.Runtime)
@@ -62,7 +64,7 @@ data class QueuedMessage(
     internal fun durable(): QueuedInput? {
         if (!savedPersonal) return null
         check(!isDelegated && reply == null)
-        return QueuedInput(id, parts, answer)
+        return QueuedInput(id, parts, answer, searchOnly)
     }
 }
 
@@ -71,6 +73,7 @@ internal fun QueuedMessage.asHistoryInput() = delivery ?: HistoryInput(
     origin = assignment ?: diagnostic?.let { InputOrigin.Delegated(it.edit ?: it.send) } ?: InputOrigin.User,
     parts = parts,
     id = id,
+    searchOnly = searchOnly,
 )
 
 /**
@@ -154,7 +157,7 @@ class ConversationInbox {
     @Synchronized
     internal fun restore(inputs: List<QueuedInput>) {
         if (inputs.isEmpty()) return
-        val restored = inputs.map { QueuedMessage(it.id, it.parts, it.answer, savedPersonal = true) }
+        val restored = inputs.map { QueuedMessage(it.id, it.parts, it.answer, savedPersonal = true, searchOnly = it.searchOnly) }
         mutableState.value = InboxState(restored + state.value.items, paused = true)
     }
 
@@ -171,7 +174,7 @@ class ConversationInbox {
         val current = state.value
         mutableState.value = current.copy(
             items = current.items + QueuedMessage(input.id, input.parts, input.answer,
-                savedPersonal = true, submittedGrant = submittedGrant),
+                savedPersonal = true, submittedGrant = submittedGrant, searchOnly = input.searchOnly),
             paused = current.paused && (resume == null || resume != emptyPause()),
         )
         return if (state.value.paused) QueueReceipt.PAUSED else QueueReceipt.ACCEPTED
@@ -282,6 +285,7 @@ class ConversationInbox {
                     previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false,
                         diagnostic = editor?.let { DiagnosticDispatch(previous.debugRequestId, it) } ?: previous.diagnostic,
                         submittedGrant = previous.submittedGrant.takeIf { editor == null },
+                        searchOnly = previous.searchOnly && editor == null,
                         savedPersonal = previous.savedPersonal && editor == null)
                 } else {
                     it

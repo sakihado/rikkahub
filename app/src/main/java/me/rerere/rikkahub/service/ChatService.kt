@@ -736,7 +736,7 @@ internal class ChatService(
         // Sample before waiting for initialization, the writer or any earlier approval.
         val submittedGrant = collaboration.directorGrant(id)
         require(!action.parts.isEmptyInputMessage())
-        val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
+        val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer, action.searchOnly)
         return sessionManager.withSession(id) { session ->
             val receipt = session.enqueuePersonal(input, submittedGrant = submittedGrant) {
                 initializeSession(session, newConversationAssistantId = action.assistantId, projectId = action.projectId)

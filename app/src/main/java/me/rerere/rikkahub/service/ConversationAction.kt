@@ -31,6 +31,7 @@ sealed interface ConversationAction {
         val parts: List<UIMessagePart>, val answer: Boolean = true,
         // Creation defaults are consumed only for a missing conversation, never on dequeue.
         val assistantId: Uuid? = null, val projectId: Uuid? = null,
+        val searchOnly: Boolean = false,
     ) : Immediate
     data class Supplement(
         val target: SupplementTarget,

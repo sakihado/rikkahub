@@ -291,7 +291,11 @@ internal class SessionCollaboration(
      * but does not inherit personal-only diagnostics, approval interception or subagents. */
     suspend fun executors(session: ConversationSession, access: TurnAccess, turn: ChatTurnContext): TurnExecutors {
         val base = turn.executorsForTurn(!access.canDirect)
-        fun bind(tools: List<Tool>, controlled: Boolean) = TurnExecutors(tools, controlled, turn.target.requestKey)
+        fun bind(tools: List<Tool>, controlled: Boolean): TurnExecutors {
+            turn.options?.resolution?.checkExecutors(tools)
+            return TurnExecutors(tools, controlled, turn.target.requestKey)
+        }
+        if (access.searchOnly) return bind(emptyList(), false)
         val opening = access.opening ?: return bind(base, false)
         val visit = synchronized(this) {
             if (access.diagnostic || access.regenerated) null else {

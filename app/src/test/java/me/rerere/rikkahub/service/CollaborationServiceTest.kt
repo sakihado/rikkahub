@@ -26,6 +26,10 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.ai.provider.GoogleToolPolicy
+import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
@@ -116,10 +120,23 @@ class CollaborationServiceTest {
     }
     private var answer: (String, Int) -> String = { name, _ -> "$name-final-result" }
 
+    private val google = ProviderSetting.Google(apiKey = "fixture", baseUrl = "https://google.invalid/v1beta",
+        clientCompat = ClientCompatProfile.DSH)
+    private val packets = CopyOnWriteArrayList<JsonObject>()
+    private var respond: (Int) -> String = { """{"text":"ok"}""" }
     private fun transport(): ProviderManager {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
             val json = JsonInstant.parseToJsonElement(body).jsonObject
+            if (chain.request().url.host == "google.invalid") {
+                check(chain.request().url.encodedPath == "/v1beta/models/alpha:generateContent")
+                check(chain.request().header("x-goog-api-key") == "fixture")
+                packets += json
+                val parts = respond(packets.size)
+                val bodyText = """{"candidates":[{"content":{"role":"model","parts":[$parts]},"finishReason":"STOP"}]}"""
+                return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(bodyText.toResponseBody("application/json".toMediaType())).build()
+            }
             val name = json.getValue("model").jsonPrimitive.content
             val tools = json["tools"]?.jsonArray.orEmpty().mapTo(mutableSetOf()) {
                 it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
@@ -181,7 +198,7 @@ class CollaborationServiceTest {
         }
     }
 
-    private fun fixture(metadata: Boolean = false, block: suspend () -> Unit) = runBlocking {
+    private fun fixture(metadata: Boolean = false, policy: GoogleToolPolicy? = null, block: suspend () -> Unit) = runBlocking {
         Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
         val appContext = AppScope().coroutineContext + AndroidLog
         val scope = mock<AppScope>()
@@ -199,10 +216,14 @@ class CollaborationServiceTest {
                     db.create()
                     store = SettingsStore(createSettingsDataStore(dir.resolve("settings.preferences_pb"), scope), scope)
                     val roles = models.map { model -> Assistant(name = model.modelId, chatModelId = model.id, streamOutput = false) }
+                    val owner = if (policy == null) main else main.copy(models = models.mapIndexed { index, model ->
+                        if (index != 0) model else model.copy(searchDefault = SearchDefault.BUILT_IN,
+                            providerOverwrite = google.copy(dshTools = GoogleToolOptions(policy)))
+                    })
                     store.update { settings -> settings.copy(
                         enableAutoTitle = metadata, enableSuggestion = metadata,
                         titlePrompt = "TITLE {content}", suggestionPrompt = "SUGGEST {content}",
-                        providers = listOf(main, other), assistants = roles, assistantId = roles.first().id,
+                        providers = listOf(owner, other), assistants = roles, assistantId = roles.first().id,
                         chatModelId = models.first().id, fastModelId = models.first().id,
                     ) }
                     val transport = transport()
@@ -260,6 +281,25 @@ class CollaborationServiceTest {
             ids.forEach(service::removeConversationReference)
         }
         check(service.errors.value.isEmpty()) { service.errors.value.joinToString { it.detail.toString() } }
+    }
+
+    @Test fun `search-only suppresses even granted director tools for this input only`() = fixture(
+        policy = GoogleToolPolicy.MANUAL_EXCLUSIVE,
+    ) {
+        allow()
+        service.perform(a, ConversationAction.Send(text("personal-start"), searchOnly = true))
+        settle()
+        assertEquals("googleSearch", packets.single().getValue("tools").jsonArray.single().jsonObject.keys.single())
+        send()
+        assertEquals(2, packets.size)
+        val next = packets.last().getValue("tools").jsonArray.single().jsonObject
+        assertTrue("functionDeclarations" in next && ASSIGN_SESSION in next.toString())
+        assertTrue(sent.isEmpty() && writes.isEmpty())
+        val saved = db.reopen(a)
+        val openings = saved.messageNodes.mapNotNull { it.selectedCandidate?.originals?.singleOrNull() as? HistoryInput }
+        assertEquals(listOf(true, false), openings.map { it.searchOnly })
+        assertTrue(saved.turnAccess(regenerate = saved.messageNodes[1].id).searchOnly)
+        assertFalse(saved.turnAccess(regenerate = saved.messageNodes.last().id).searchOnly)
     }
 
     @Test fun `normal conversation still uses configured fast route`() = fixture(metadata = true) {

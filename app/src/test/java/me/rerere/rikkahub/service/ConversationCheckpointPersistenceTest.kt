@@ -30,8 +30,8 @@ class ConversationCheckpointPersistenceTest {
         val id = Uuid.random()
         val shared = "file:///sample/a.png"
         val parts = listOf(UIMessagePart.Text("same"), UIMessagePart.Image(shared))
-        val a = QueuedInput(Uuid.random(), parts, true)
-        val b = a.copy(id = Uuid.random(), answer = false)
+        val a = QueuedInput(Uuid.random(), parts, true, searchOnly = true)
+        val b = a.copy(id = Uuid.random(), answer = false, searchOnly = false)
         suspend fun open(block: suspend ConversationSession.(SqliteFolderHarness) -> Unit) {
             SqliteFolderHarness(dir, db).use { h ->
                 val source = Conversation.ofId(id)
@@ -68,6 +68,9 @@ class ConversationCheckpointPersistenceTest {
                 assertEquals(listOf(a, b), inbox.state.value.messages.map { it.durable() })
                 h.execSql("DROP TRIGGER block_remove")
                 assertTrue(h.conversationRepo.hasFileReference(shared))
+                val held = checkNotNull(inbox.beginEdit(a.id))
+                changeQueued(held, parts + UIMessagePart.Text("edited"), null)
+                assertTrue(h.conversationRepo.readQueue(id).first().searchOnly)
                 inbox.beginEdit(a.id)
                 inbox.resume()
                 assertEquals(null, inbox.takeNext())
@@ -84,6 +87,7 @@ class ConversationCheckpointPersistenceTest {
             val revised = b.copy(parts = listOf(UIMessagePart.Text("edit")))
             open { h ->
                 assertEquals(listOf(a.id), committed.value.messageNodes.map { it.selectedId })
+                assertTrue(committed.value.turnAccess().searchOnly)
                 assertEquals(null, inbox.takeNext())
                 val held = checkNotNull(inbox.beginEdit(b.id))
                 h.execSql("CREATE TRIGGER block_edit BEFORE UPDATE ON conversation_queue BEGIN SELECT RAISE(ABORT,'fail'); END")
@@ -101,6 +105,7 @@ class ConversationCheckpointPersistenceTest {
             open { h ->
                 assertEquals(revised, inbox.state.value.messages.single().durable())
                 assertFalse(take().also { commitQueuedMessage(it) }.answer)
+                assertFalse(committed.value.turnAccess().searchOnly)
                 assertEquals(listOf(a.id, b.id), committed.value.messageNodes.map { it.selectedId })
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())
                 enqueuePersonal(a.copy(id = Uuid.random()))
@@ -111,6 +116,7 @@ class ConversationCheckpointPersistenceTest {
                 val edited = checkNotNull(inbox.beginEdit(inbox.state.value.messages.single().id))
                 assertTrue(edited.submittedGrant != null)
                 assertEquals(QueueReceipt.TRANSIENT, changeQueued(edited, revised.parts, "debug"))
+                assertFalse(inbox.state.value.messages.single().searchOnly)
                 assertTrue(inbox.state.value.messages.single().isDelegated)
                 assertEquals(null, inbox.state.value.messages.single().submittedGrant)
                 assertTrue(h.conversationRepo.readQueue(id).isEmpty())

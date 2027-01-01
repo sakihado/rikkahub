@@ -75,6 +75,10 @@ data class HistoryInput(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val noticeSource: NoticeSource? = null,
+    // Restriction of this opening only. Never a grant to search or to use a saved route.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val searchOnly: Boolean = false,
 ) : HistoryOriginal {
     /** Origin is provenance, not a receipt. The same material can be edited or forked. */
     fun receiptIn(conversation: Uuid): InputOrigin? = when (val source = origin) {
@@ -85,6 +89,7 @@ data class HistoryInput(
 
     init {
         require(parts.isNotEmpty())
+        require(!searchOnly || origin == InputOrigin.User)
         require(noticeSource == null || origin == InputOrigin.Runtime)
         require(parts.all { it.isMaterial() && (it is UIMessagePart.Notice) == (origin == InputOrigin.Runtime) })
     }

@@ -158,7 +158,7 @@ class PresetPreview internal constructor(
 private fun Conversation.presetImpact(settings: Settings): PresetPreview.Impact {
     val resources = settings.localResources(this, includeLegacyMemory = false)
     return PresetPreview.Impact(
-        searchUnavailable = checkNotNull(config).searchUnavailable(resources),
+        searchUnavailable = checkNotNull(config).chatTools(resources).searchUnavailable,
         memoryAuthorized = resources.access.memoryId != null,
         historyAuthorized = resources.access.historyScope != null,
     )

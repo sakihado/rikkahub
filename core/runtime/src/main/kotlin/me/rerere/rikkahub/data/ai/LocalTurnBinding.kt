@@ -1,10 +1,8 @@
 package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.core.Tool
-import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.rikkahub.data.ai.context.fingerprint
 import me.rerere.rikkahub.data.model.BindingProblem
@@ -56,17 +54,6 @@ fun localToolScope(
     "[]", name, resource,
 )))
 
-/** External implementations stay with the host. Never put service options or credentials in a chat. */
-fun ConversationConfig.searchUnavailable(externalAvailable: Boolean, capabilities: ProviderCapabilities?): String? = when {
-    searchMode == SearchMode.OFF -> null
-    capabilities == null -> "当前会话无法使用本地模型搜索"
-    builtIn && (!capabilities.supportsBuiltInSearch || !capabilities.allowsBuiltInTools(capabilities.supportsFunctions)) ->
-        "内置搜索不适用于当前协议或工具兼容模式"
-    web && !capabilities.supportsFunctions -> "外部搜索需要模型支持函数工具"
-    web && !externalAvailable -> "所选搜索服务不可用"
-    else -> null
-}
-
 /** One client-driven turn. Only the original selection is resolved again, never the next choice. */
 class LocalTurnBinding(
     source: Conversation,
@@ -97,18 +84,21 @@ class LocalTurnBinding(
     fun searchCurrent(config: ConversationConfig, sameExternalService: Boolean): Boolean {
         // A model switch changes defaults, but only an explicit search command revokes a turn.
         if (choices.searchCommand !== config.searchCommand && config.searchCommand?.mode != choices.searchMode) return false
-        return choices.searchMode != SearchMode.OFF && choices.searchUnavailable(sameExternalService, target.capabilities) == null
+        return when (choices.searchMode) {
+            SearchMode.OFF -> false
+            SearchMode.EXTERNAL -> sameExternalService && target.capabilities.supportsFunctions
+            SearchMode.BUILT_IN -> target.capabilities.supportsBuiltInSearch
+        }
     }
 
     fun toolBinding(name: String, resource: String?): String =
         localToolScope(conversationId, presetId, choices.modelId, route, name, resource)
 
-    fun params(tools: List<Tool> = emptyList(), search: SearchMode = SearchMode.OFF): TextGenerationParams {
+    fun params(tools: List<Tool> = emptyList(), resolution: ToolResolution? = null): TextGenerationParams {
         val model = target.model
-        val native = if (search == SearchMode.BUILT_IN && choices.builtIn) model.tools + BuiltInTools.Search else model.tools
         return TextGenerationParams(
             model = model, temperature = role.temperature, topP = role.topP, maxTokens = role.maxTokens,
-            tools = tools, builtInTools = target.capabilities.allowedBuiltIns(native, tools.isNotEmpty()),
+            tools = tools, builtInTools = resolution?.builtIns ?: target.capabilities.allowedBuiltIns(model.tools, tools.isNotEmpty()),
             reasoningLevel = choices.reasoning, customHeaders = model.customHeaders,
             customBody = role.sampling.map { CustomBody(it.key, it.value) } + model.customBodies,
             sessionId = conversationId.toString(),
