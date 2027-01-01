@@ -132,8 +132,8 @@ class CollaborationServiceTest {
     private val packets = CopyOnWriteArrayList<JsonObject>()
     private val usageDao = FakeUsageRecordDAO()
     private data class Reply(
-        val parts: String = """{"text":"ok"}""", val sources: Boolean = false,
-        val status: Int = 200, val complete: Boolean = true,
+        val parts: String = """{"text":"ok"}""", val web: String? = null,
+        val status: Int = 200, val complete: Boolean = true, val split: Boolean = false,
     )
     private var respond: (Int) -> Reply = { Reply() }
     private fun call(name: String, args: String = "{}") = Reply(
@@ -142,7 +142,7 @@ class CollaborationServiceTest {
     private val lookup = call("model_search", """{"query":"library public API"}""")
     private val evidence = Reply(
         """{"text":"private-reasoning","thought":true},{"text":"dependency-v2","thoughtSignature":"search-private"}""",
-        sources = true,
+        web = """{"title":"Manual","uri":"https://docs.invalid/v2"}""",
     )
     private fun JsonObject.nativeSearch() = "googleSearch" in this["tools"].toString()
 
@@ -158,14 +158,16 @@ class CollaborationServiceTest {
                 check(chain.request().header("x-goog-api-key") == "fixture")
                 packets += json
                 val reply = respond(packets.size)
-                val sources = if (!reply.sources) "" else
-                    """, "groundingMetadata":{"groundingChunks":[{"web":{"title":"Manual","uri":"https://docs.invalid/v2"}}]}"""
+                val sources = reply.web?.let { """, "groundingMetadata":{"groundingChunks":[{"web":$it}]}""" }.orEmpty()
                 val usage = if (json.nativeSearch()) 777 else 110
                 val finish = if (reply.complete) """, "finishReason":"STOP"""" else ""
-                val data = """{"candidates":[{"content":{"role":"model","parts":[${reply.parts}]}$finish$sources}],
+                val content = """"content":{"role":"model","parts":[${reply.parts}]}"""
+                val candidate = if (reply.split) """"index":0""" else content
+                val data = """{"candidates":[{$candidate$finish$sources}],
                     "usageMetadata":{"promptTokenCount":$usage,"candidatesTokenCount":5}}""".replace("\n", "")
                 val bodyText = when {
                     reply.status != 200 -> """{"error":{"message":"secret-error-body"}}"""
+                    stream && reply.split -> "data: {\"candidates\":[{\"index\":0,$content}]}\n\ndata: $data\n\n"
                     stream -> "data: $data\n\n"
                     else -> data
                 }
@@ -453,6 +455,35 @@ class CollaborationServiceTest {
         assertTrue(packets.takeLast(2).all { "https://docs.invalid/v2" in it.toString() })
     }
 
+    private suspend fun groundedLookup(response: Reply) {
+        respond = { n -> when (n) { 1 -> lookup; 2 -> response; else -> Reply() } }
+        send()
+        assertEquals(listOf(false, true, false), packets.map { it.nativeSearch() })
+        val result = checkNotNull(answerCandidate().calls.values.single().result)
+        assertEquals(result.output.toString(), LocalResult.Outcome.SUCCESS, result.outcome)
+        for (value in listOf(result.output.toString(), packets.last().toString())) {
+            assertTrue("dependency-v2" in value && "https://docs.invalid/v2" in value)
+            assertFalse("private-reasoning" in value || "search-private" in value)
+        }
+        assertEquals(777, searches.single().promptTokens)
+    }
+
+    @Test fun `grounding in the same frame reaches the main follow-up`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
+    ) { groundedLookup(evidence) }
+
+    @Test fun `grounding in a final candidate without content reaches the main follow-up`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
+    ) { groundedLookup(evidence.copy(split = true)) }
+
+    @Test fun `streaming web URI does not require a title`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
+    ) { groundedLookup(evidence.copy(web = """{"uri":"https://docs.invalid/v2"}""")) }
+
+    @Test fun `non-streaming web URI does not require a title`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) { groundedLookup(evidence.copy(web = """{"uri":"https://docs.invalid/v2"}""")) }
+
     private suspend fun failedLookup(response: Reply, reason: String) {
         respond = { n -> when (n) { 1 -> lookup; 2 -> response; else -> Reply() } }
         send()
@@ -470,6 +501,13 @@ class CollaborationServiceTest {
         failedLookup(Reply("""{"text":"dependency-v2 https://docs.invalid/v2"}"""), "Search unconfirmed")
     }
 
+    @Test fun `a credentialed URI in the final candidate is not evidence`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
+    ) {
+        failedLookup(evidence.copy(web = """{"uri":"https://secret@docs.invalid/v2"}""", split = true), "Search unconfirmed")
+        assertFalse("secret@" in packets.last().toString())
+    }
+
     @Test fun `HTTP rejection is not retried or echoed`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
         failedLookup(Reply(status = 400), "Model search request failed")
     }
@@ -477,11 +515,11 @@ class CollaborationServiceTest {
     @Test fun `a broken stream keeps reported usage but not partial evidence`() = fixture(
         policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
     ) {
-        failedLookup(evidence.copy(complete = false), "Model search request failed")
+        failedLookup(evidence.copy(complete = false, split = true), "Model search request failed")
     }
 
     @Test fun `independent response cannot invoke another tool`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
-        failedLookup(call("write").copy(sources = true), "Invalid model search response")
+        failedLookup(call("write").copy(web = evidence.web), "Invalid model search response")
         assertTrue(writes.isEmpty())
     }
 

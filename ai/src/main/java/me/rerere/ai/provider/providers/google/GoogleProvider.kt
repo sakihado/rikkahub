@@ -86,6 +86,17 @@ internal fun JsonObject.checkPromptFeedback() {
     if (reason != null) throw HttpException("Prompt feedback: $reason", reason)
 }
 
+/** generateContent attaches grounding to the candidate, not to its (possibly absent) content. */
+internal fun JsonObject.groundingAnnotations(): List<UIMessageAnnotation> {
+    val metadata = this["groundingMetadata"] as? JsonObject ?: return emptyList()
+    return (metadata["groundingChunks"] as? JsonArray).orEmpty().mapNotNull { chunk ->
+        val web = (chunk as? JsonObject)?.get("web") as? JsonObject ?: return@mapNotNull null
+        val uri = web.stringOrNull("uri")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val title = web.stringOrNull("title")?.takeIf { it.isNotBlank() } ?: uri
+        UIMessageAnnotation.UrlCitation(title, uri)
+    }
+}
+
 internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
     vertexAI && useServiceAccount ->
         "vertex:${projectId.trim()}:${location.trim()}"
@@ -415,31 +426,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val content = message["content"]?.jsonObject ?: error("No content")
         val parts = parseMessageParts(content["parts"]?.jsonArray, signatureOrigin)
 
-        val groundingMetadata = message["groundingMetadata"]?.jsonObject
-        logResponseContent(TAG) { "parseMessage: $groundingMetadata" }
-        val annotations = parseSearchGroundingMetadata(groundingMetadata)
-
         return UIMessage(
             role = role,
             parts = parts,
-            annotations = annotations
+            annotations = message.groundingAnnotations(),
         )
-    }
-
-    private fun parseSearchGroundingMetadata(jsonObject: JsonObject?): List<UIMessageAnnotation> {
-        if (jsonObject == null) return emptyList()
-        val groundingChunks = jsonObject["groundingChunks"]?.jsonArray ?: emptyList()
-        val chunks = groundingChunks.mapNotNull { chunk ->
-            val web = chunk.jsonObject["web"]?.jsonObject ?: return@mapNotNull null
-            val uri = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val title = web["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            UIMessageAnnotation.UrlCitation(
-                title = title,
-                url = uri
-            )
-        }
-        logResponseContent(TAG) { "parseSearchGroundingMetadata: $chunks" }
-        return chunks
     }
 
     // 保留无 signatureOrigin 的重载供既有单测反射调用

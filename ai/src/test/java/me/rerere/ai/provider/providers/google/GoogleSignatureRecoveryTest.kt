@@ -31,8 +31,10 @@ import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.prepareForResume
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.handleTextGenerationResult
@@ -86,6 +88,26 @@ class GoogleSignatureRecoveryTest {
         }
         decoder.onClosed().forEach { messages = handler.handle(messages, it) }
         return messages.last()
+    }
+
+    @Test
+    fun `candidate grounding adds only annotations without disturbing signed parts tools or usage`() {
+        val url = "https://docs.invalid/source"
+        val grounding = """, "groundingMetadata":{"groundingChunks":[{"web":{"uri":"$url","title":"  "}},{"web":{"title":"no URI"}}]}"""
+        fun decodeTail(fields: String): List<StreamChunk> {
+            val decoder = GoogleStreamDecoder("id", model.modelId, origin)
+            val first = SseEvent(data = """{"candidates":[{"index":0,"content":{"parts":[
+                {"text":"hello"},{"thoughtSignature":"sig"},{"functionCall":{"name":"read","args":{}},"thoughtSignature":"call"}
+            ]}}]}""")
+            val tail = SseEvent(data = """{"candidates":[{"index":0,"finishReason":"STOP"$fields}],
+                "usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":3}}""")
+            return decoder.accept(first).chunks + decoder.accept(tail).chunks + decoder.onClosed()
+        }
+        val plain = decodeTail("")
+        val split = decodeTail(grounding)
+        assertEquals(plain, split.filterNot { it is StreamChunk.Annotations })
+        assertEquals(decodeTail(""", "content":{}$grounding"""), split)
+        assertEquals(listOf(UIMessageAnnotation.UrlCitation(url, url)), split.filterIsInstance<StreamChunk.Annotations>().single().annotations)
     }
 
     @Test

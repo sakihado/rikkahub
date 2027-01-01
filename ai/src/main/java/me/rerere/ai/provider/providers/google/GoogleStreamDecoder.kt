@@ -23,7 +23,6 @@ import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
@@ -58,9 +57,7 @@ internal class GoogleStreamDecoder(
             candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let {
                 finishReason = ProviderProtocol.GOOGLE_GENERATE_CONTENT.mergeFinish(finishReason, it)
             }
-            val content = candidate["content"]?.jsonObject ?: return@buildList
-            val message = parseMessage(content, candidate["groundingMetadata"] as? JsonObject)
-            addAll(streamState.append(message, responseId))
+            addAll(streamState.append(parseMessage(candidate), responseId))
         }
         return DecodeResult(chunks)
     }
@@ -73,12 +70,12 @@ internal class GoogleStreamDecoder(
         return streamState.finish(finishReason, responseId, model, protocolCompleted)
     }
 
-    private fun parseMessage(content: JsonObject, groundingMetadata: JsonObject?): UIMessage = UIMessage(
+    private fun parseMessage(candidate: JsonObject): UIMessage = UIMessage(
         role = MessageRole.ASSISTANT,
-        parts = content["parts"]?.jsonArray?.mapNotNull { part ->
+        parts = candidate["content"]?.jsonObject?.get("parts")?.jsonArray?.mapNotNull { part ->
             parsePart(part.jsonObject, nextPartIndex++)
         }.orEmpty(),
-        annotations = parseAnnotations(groundingMetadata),
+        annotations = candidate.groundingAnnotations(),
     )
 
     private fun parsePart(part: JsonObject, index: Int): UIMessagePart? = when {
@@ -177,14 +174,6 @@ internal class GoogleStreamDecoder(
         // 未知 part 不中断整个流，直接跳过
         else -> null
     }
-
-    private fun parseAnnotations(metadata: JsonObject?): List<UIMessageAnnotation> =
-        metadata?.get("groundingChunks")?.jsonArray.orEmpty().mapNotNull { chunk ->
-            val web = chunk.jsonObject["web"]?.jsonObject ?: return@mapNotNull null
-            val url = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val title = web["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            UIMessageAnnotation.UrlCitation(title, url)
-        }
 
     private fun parseUsage(usage: JsonObject?): TokenUsage? {
         return usage?.let(snapshots::accept)?.googleUsage(false)
