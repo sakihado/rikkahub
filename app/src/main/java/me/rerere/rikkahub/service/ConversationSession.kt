@@ -75,35 +75,6 @@ internal data class LiveSupplementStep(
     val sending: Boolean,
 )
 
-/** Index repair and reference checks are independent. Cancellation still stops both. */
-internal suspend fun maintainCommittedConversation(
-    previous: Conversation?,
-    current: Conversation,
-    reconcileIndex: suspend (String) -> Boolean,
-    cleanup: suspend (Set<String>) -> Boolean,
-): Boolean {
-    val removed = diffRemovedReferences(previous, current).excludingLive(current)
-    return maintainCommittedConversation(
-        current = current,
-        removed = removed,
-        reconcileIndex = reconcileIndex,
-        reconcileReferences = { candidates ->
-            candidates.attachmentUrls.isEmpty() || cleanup(candidates.attachmentUrls)
-        },
-    )
-}
-
-internal suspend fun maintainCommittedConversation(
-    current: Conversation,
-    removed: RemovedConversationReferences,
-    reconcileIndex: suspend (String) -> Boolean,
-    reconcileReferences: suspend (RemovedConversationReferences) -> Boolean,
-): Boolean {
-    val indexed = reconcileIndex(current.id.toString())
-    val cleaned = reconcileReferences(removed.excludingLive(current))
-    return indexed && cleaned
-}
-
 /**
  * 一个会话在内存中的状态，加载之后它就是唯一的权威：所有修改都在最新状态上做变换，
  * 落库时写入内存此刻的内容，不接受外部传入的整份快照，数据库里的旧版本也不会再读回来覆盖内存。

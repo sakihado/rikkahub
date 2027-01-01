@@ -273,6 +273,17 @@ class RoomReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             room['check'](self.root, 'different')
 
+    def test_only_reports_before_storage_may_lack_backup_guard_and_corruption_checks(self):
+        script = str(Path(__file__).parents[1] / 'e2e/check-room.py')
+        command = ['python3', '-I', script, str(self.root), 'abc']
+        for method in ('snapshotProtectsAttachmentsUntilTheLastCopy', 'corruptLiveCopyIsNeverRecreated'):
+            remaining = ''.join(case for case in self.cases if method not in case)
+            self.xml.write_text('<testsuite>' + remaining + '</testsuite>')
+            failure = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(0, failure.returncode)
+            self.assertIn(method, failure.stderr)
+            subprocess.run([*command, 'before-storage'], capture_output=True, check=True)
+
     def test_upgrade_requires_both_context_and_reanswer_regressions(self):
         for method in ('staleContextCoordinatesDoNotBlockUpgradeOrReviveHiddenMaterial',
                        'regeneratedImportPreservesEditsSupplementsAndApprovalAcrossForkAndRestore'):

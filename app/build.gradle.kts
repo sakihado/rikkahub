@@ -21,7 +21,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
     alias(libs.plugins.google.services)
     alias(libs.plugins.firebase.crashlytics)
     alias(libs.plugins.baselineprofile)
@@ -143,7 +142,7 @@ android {
     }
     sourceSets {
         getByName("androidTest").kotlin.srcDir("src/mock/java")
-        getByName("androidTest").assets.srcDirs("$projectDir/schemas", "$projectDir/src/test/resources/history-v1")
+        getByName("androidTest").assets.srcDirs("$rootDir/core/storage/schemas", "$projectDir/src/test/resources/history-v1")
     }
     androidResources {
         generateLocaleConfig = true
@@ -178,9 +177,11 @@ android {
 // ArchitectureBoundaryTest and migration tests also read files outside the JVM classpath.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     inputs.files(
-        fileTree("schemas") { include("**/*.json") },
-        "src/main/java/me/rerere/rikkahub/service/LocalModelBackendAdapter.kt",
-        "src/main/java/me/rerere/rikkahub/service/acp/AcpBackend.kt",
+        fileTree("$rootDir/core/storage/schemas") { include("**/*.json") },
+        "$rootDir/core/storage/src/main/java/me/rerere/rikkahub/service/DatabaseConversationStore.kt",
+        fileTree("src/main/java/me/rerere/rikkahub") {
+            include("service/**/*.kt", "data/ai/**/*.kt", "ui/components/ai/ChatControlSheet.kt")
+        },
     ).withPropertyName("architectureInputs").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
@@ -389,10 +390,6 @@ tasks.register("buildAll") {
     description = "Build GitHub APK and Play AAB"
 }
 
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -511,7 +508,6 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.room.paging)
     baselineProfile(project(":app:baselineprofile"))
-    ksp(libs.androidx.room.compiler)
 
     // Paging3
     implementation(libs.androidx.paging.runtime)
@@ -562,6 +558,8 @@ dependencies {
     // modules
     implementation(project(":ai"))
     implementation(project(":core:runtime"))
+    implementation(project(":core:storage"))
+    testImplementation(testFixtures(project(":core:storage")))
     implementation(project(":web"))
     implementation(project(":document"))
     implementation(project(":search"))

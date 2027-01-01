@@ -1,0 +1,10 @@
+package me.rerere.rikkahub.data.db.dao
+
+const val TEST_DIRECTORY_QUERY = DIRECTORY_QUERY
+const val TEST_FOLDER_EXISTS_QUERY = FOLDER_EXISTS_QUERY
+const val TEST_LIVE_FOLDER_ID_QUERY = LIVE_FOLDER_ID_QUERY
+const val TEST_UPDATE_FOLDER_ID_QUERY = UPDATE_FOLDER_ID_QUERY
+const val TEST_UNFILE_CONVERSATIONS_QUERY = UNFILE_CONVERSATIONS_QUERY
+const val TEST_DELETE_FOLDER_QUERY = DELETE_FOLDER_QUERY
+
+val me.rerere.rikkahub.data.model.ConversationFilter.testFolderKey get() = folderKey

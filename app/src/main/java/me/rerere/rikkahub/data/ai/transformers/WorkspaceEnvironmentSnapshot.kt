@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import me.rerere.rikkahub.data.db.entity.isSsh
+import me.rerere.rikkahub.data.db.entity.sshSettings
+import me.rerere.rikkahub.data.db.entity.storageMountList
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity

@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.repository
 
-import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -39,9 +38,7 @@ class OriginalHistoryRoomTest {
             try {
                 ConversationRepository(
                     room.conversationDao(), room.messageNodeDao(), room.favoriteDao(),
-                    originals = OriginalHistory(database = { room.openHelper.writableDatabase }),
-                    filesManager = null, messageFtsManager = MessageFtsManager(room), toolOutputStore = toolStore,
-                    transactionRunner = { action -> room.withTransaction { action() } },
+                    database = room, messageFtsManager = MessageFtsManager(room), toolOutputStore = toolStore,
                 ).block()
             } finally {
                 room.close()

@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
+import me.rerere.rikkahub.data.db.entity.sshSettings
+import me.rerere.rikkahub.data.db.entity.isSsh
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.LiveTurn

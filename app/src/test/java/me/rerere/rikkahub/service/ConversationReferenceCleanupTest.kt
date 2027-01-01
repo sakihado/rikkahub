@@ -96,10 +96,10 @@ class ConversationReferenceCleanupTest {
                 return settings.referencedLocalFileUrls()
             }
 
-            override suspend fun hasDatabaseFileReference(url: String): Boolean {
+            override suspend fun databaseFileReferences(urls: Set<String>) = urls.filterTo(mutableSetOf()) { url ->
                 if (failFileDbLookup) throw IOException("sqlite file lookup failed")
                 val encoded = "\"$url\""
-                return storedConversations.values.any { url in it.attachmentUrls() } ||
+                storedConversations.values.any { url in it.attachmentUrls() } ||
                     extraRawNodeBlobs.values.flatten().any { it.contains(encoded) }
             }
 
@@ -621,6 +621,30 @@ class ConversationReferenceCleanupTest {
         assertFalse(harness.archiveFile(reusedId, oldReusedArchive.archiveId).exists())
         assertTrue(harness.archiveFile(reusedId, newReusedArchive.archiveId).exists())
         assertFalse(PendingReferenceCleanupStore.hasPendingFile(harness.noBackupDir))
+    }
+
+    @Test fun `unwritable journal neither strands a SQL guard nor drops its next retry`() = runTest {
+        val harness = Harness(temporary.root)
+        val cleanup = harness.newCleanupStore()
+        val blocked = PendingReferenceCleanupStore.defaultFile(harness.noBackupDir).parentFile!!
+        blocked.writeText("not a directory")
+        val id = Uuid.random()
+        val (first, a) = harness.createUploadFile("a.png")
+        val (second, b) = harness.createUploadFile("b.png")
+        val edit = cleanup.stageBeforeCommit(id, RemovedConversationReferences(setOf(a)))
+        val deletion = cleanup.stageConversationDeletion(id, setOf(b), emptySet())
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertTrue(blocked.delete())
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertTrue(first.exists() && second.exists())
+        cleanup.releaseCommitStage(edit)
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertFalse(first.exists())
+        assertTrue(second.exists())
+        cleanup.releaseCommitStage(deletion)
+        assertTrue(cleanup.reconcile(harness.environment()))
+        assertFalse(second.exists())
+        assertFalse(harness.newCleanupStore().hasAnyPending())
     }
 
     @Test

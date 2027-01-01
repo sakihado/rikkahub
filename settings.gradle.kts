@@ -35,6 +35,7 @@ rootProject.name = "rikkahub"
 include(":app")
 include(":core:model")
 include(":core:runtime")
+include(":core:storage")
 include(":ai")
 include(":ai:engine")
 include(":search")

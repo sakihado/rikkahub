@@ -157,7 +157,7 @@ case "$mode" in
         [[ $include_workspace == 1 && ${FAST_CHECK_INCLUDE_WORKSPACE:-auto} != auto ]] && checks+=(lib:workspace)
         selected() { [[ " ${checks[*]} " == *" $1 "* ]]; }
         if selected wide; then
-            checks+=(nav model engine runtime protocol app resources device)
+            checks+=(nav model engine runtime storage protocol app resources device)
             [[ $include_workspace == 1 ]] && checks+=(lib:workspace)
         fi
         selected tools && run_tools=true
@@ -166,6 +166,7 @@ case "$mode" in
         selected model && tasks+=(:core:model:test)
         selected engine && tasks+=(:ai:engine:test)
         selected runtime && tasks+=(:core:runtime:test)
+        selected storage && tasks+=(:core:storage:testDebugUnitTest)
         selected protocol && tasks+=(:ai:testDebugUnitTest)
         for scope in "${checks[@]}"; do
             if [[ $scope == lib:* && $scope != lib:workspace ]]; then

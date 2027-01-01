@@ -16,7 +16,7 @@ object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
         return buildRefKey(target.conversationId.toString(), target.nodeId.toString())
     }
 
-    fun buildRefKey(conversationId: String, nodeId: String): String = "node:$conversationId:$nodeId"
+    fun buildRefKey(conversationId: String, nodeId: String): String = nodeFavoriteKey(conversationId, nodeId)
 
     override fun buildFavoriteEntity(
         target: NodeFavoriteTarget,

@@ -145,7 +145,7 @@ class ConversationRepositoryTransactionTest : ConversationRepositoryFixture() {
         reopenDatabase()
         assertTrue(repository.hasPendingIndex(id) != repository.hasPendingIndex(other.id.toString()))
         repository.commitConversation(original, original.copy(messageNodes = listOf(b)))
-        repository.deleteConversation(original)
+        repository.deleteConversationRecord(original)
         assertTrue(!repository.hasPendingIndex(id))
         assertEquals(other.id.toString(), repository.searchMessages("keptword").single().conversationId)
         assertTrue(repository.searchMessages("a").none { it.conversationId == id })

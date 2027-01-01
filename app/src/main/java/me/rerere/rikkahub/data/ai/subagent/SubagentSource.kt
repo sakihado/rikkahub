@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval

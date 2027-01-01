@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.db.entity.workspaceDir
+import me.rerere.rikkahub.data.db.entity.supportsTerminal
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.ai.context.inputCapacity
 import me.rerere.rikkahub.data.ai.context.RequestMeter

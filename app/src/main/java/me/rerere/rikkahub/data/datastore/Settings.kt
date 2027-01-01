@@ -139,15 +139,6 @@ enum class BackgroundEffectType {
 }
 
 @Serializable
-enum class ConversationSortOrder {
-    @SerialName("update_time")
-    UPDATE_TIME,
-
-    @SerialName("create_time")
-    CREATE_TIME,
-}
-
-@Serializable
 enum class ChainOfThoughtStyle {
     // 卡片包裹，步骤之间用时间线串起来
     @SerialName("card")

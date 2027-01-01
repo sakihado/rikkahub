@@ -156,7 +156,7 @@ jobs:
         if: env.OFFLINE_E2E != 'true' && inputs.mode != 'live'
         run: |
           chmod +x gradlew
-          args=(:core:model:test :ai:engine:test :core:runtime:test :ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
+          args=(:core:model:test :ai:engine:test :core:runtime:test :core:storage:testDebugUnitTest :ai:testDebugUnitTest :workspace:testDebugUnitTest :app:testGithubDebugUnitTest)
           while IFS= read -r pattern || [[ -n "$pattern" ]]; do
             [[ -z "$pattern" || "$pattern" == \#* ]] && continue
             args+=(--tests "$pattern")
@@ -306,6 +306,7 @@ jobs:
           path: |
             core/model/build/test-results/test/
             core/runtime/build/test-results/test/
+            core/storage/build/test-results/testDebugUnitTest/
             ai/engine/build/test-results/test/
             ai/build/test-results/testDebugUnitTest/
             workspace/build/test-results/testDebugUnitTest/

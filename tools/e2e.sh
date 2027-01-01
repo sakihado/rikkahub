@@ -84,6 +84,7 @@ case "$mode:$blob" in
     smoke:0d972e8b2819fa54b807d846cced7aa68ea7034c) format=(faults) ;;   # first six-request smoke
     smoke:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(faults) ;;   # six-request smoke before originals follow-up
     originals:edb3eeb3f71ee8c1efa1d5092e2b034ae1be31a3) format=(originals_9) ;;  # nine-request originals before follow-up
+    room:4a67b98818682b342fdb1095f443957967ad4da7) format=(before-storage) ;;
     room:906494f109c4688d322f9a7e5ceba1bbecad9c78) format=(before-upgrade-regressions) ;;
     room:02fce788e2a5176034fa2aa6fd2e85b4185cad2e) format=(initial-upgrade) ;;
     room:a4c245723e8b32d23fe5e0cbceb2864c51cac8dc|room:6c82d111f1a27ffda1c6a6ff48d4544c958ad9a9) format=(pre-upgrade) ;;

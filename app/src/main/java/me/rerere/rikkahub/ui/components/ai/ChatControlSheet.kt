@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.db.entity.workspaceDir
 import me.rerere.rikkahub.data.ai.localProblem
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.service.ConversationOptions

@@ -36,17 +36,6 @@ internal val UIMessage.hasUncommittedParts: Boolean
 
 internal val UIMessage.answerOrInput get() = originalSite?.candidateId ?: id
 internal val UIMessage.startsTurn get() = role == MessageRole.USER && originalSite?.questionId == null
-/** Only legacy messages need part metadata. Neither a preset nor an unknown original
- * constitutes evidence of a personal decision or a diagnostic request. */
-internal val UIMessage.userOrigin: UserOrigin?
-    get() = when {
-        role != MessageRole.USER -> null
-        isNoticeOnly || isSynthetic -> UserOrigin.RUNTIME
-        originalSite != null -> originalSite?.origin ?: UserOrigin.AUTHORED
-        parts.any { it.metadata?.get("source") == kotlinx.serialization.json.JsonPrimitive("debug_send") } -> UserOrigin.DELEGATED
-        else -> UserOrigin.USER
-    }
-
 internal val UIMessage.isDebugDelegated get() = userOrigin == UserOrigin.DELEGATED
 internal val UIMessage.personalInput get() = userOrigin == UserOrigin.USER
 
@@ -54,10 +43,6 @@ internal val UIMessage.personalInput get() = userOrigin == UserOrigin.USER
 internal val List<UIMessage>.questionStart get() = indexOfLast { it.startsTurn }.coerceAtLeast(0)
 internal val ContextHistory.questionText get() = modelBranch.drop(modelBranch.questionStart)
     .filter { it.role == MessageRole.USER && !it.isNoticeOnly }.joinToString("\n") { it.bodyText }
-
-internal fun UIMessage.bodySource() = ContextSource(id, -1, fingerprint(
-    role.name + parts.indices.filter { parts[it] is UIMessagePart.Text }.joinToString(":") { blockVersion(it) },
-))
 
 internal val UIMessage.bodyText get() = parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
 internal val UIMessagePart.callId: String? get() = when (this) {

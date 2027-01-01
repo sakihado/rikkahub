@@ -2,9 +2,9 @@
 # Do not add device/root/process-tree-dependent tests here; those belong in CI.
 # Pure conversation records run in :core:model:test; keep integration and fork cases here.
 me.rerere.rikkahub.data.model.Conversation*Test
-me.rerere.rikkahub.data.db.migrations.Migration_38_39_Test
 me.rerere.rikkahub.data.repository.ConversationNodeWritesTest
 me.rerere.rikkahub.data.repository.OriginalHistoryTest
+me.rerere.rikkahub.data.db.migrations.Migration_27_28_Test
 me.rerere.rikkahub.data.repository.FrozenHistoryTest
 me.rerere.rikkahub.data.repository.ConversationIndexRecoveryTest
 me.rerere.rikkahub.data.ai.transformers.HistoryTrimTransformerTest
@@ -38,7 +38,6 @@ me.rerere.rikkahub.data.datastore.SettingsStoreTest
 me.rerere.rikkahub.ui.components.ui.ChatErrorOriginTest
 me.rerere.rikkahub.ui.pages.setting.components.ProviderConfigureConvertToTest
 me.rerere.rikkahub.data.datastore.SettingsRecoveryTest
-me.rerere.rikkahub.data.db.SQLiteConfigurationTest
 me.rerere.rikkahub.data.repository.WorkspaceFileTargetTest
 me.rerere.rikkahub.data.sync.PendingRestoreTest
 me.rerere.rikkahub.data.ai.history.*Test

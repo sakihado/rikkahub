@@ -10,9 +10,6 @@ import me.rerere.ai.util.RequestFiles
 import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isOmitted
 
-private const val OMITTED_KEY = "omitted"
-private const val OMITTED_BYTES_KEY = "omitted_bytes"
-
 /** Never drop an external link, an unavailable local original or a signed media part. */
 internal fun UIMessagePart.canOmitAttachment(files: RequestFiles): Boolean =
     metadata.isNullOrEmpty() && hasAttachmentOriginal(files)
@@ -35,20 +32,6 @@ fun UIMessage.hasOmittedAttachments(): Boolean =
 internal fun UIMessage.omitAttachments(targets: List<AttachmentSize>): UIMessage {
     val sizes = targets.associate { it.partIndex to it.bytes }
     return copy(parts = parts.mapIndexed { index, part -> sizes[index]?.let { part.withOmission(it) } ?: part })
-}
-
-/** 清除某个部件上的省略标记（点单张恢复） */
-fun UIMessagePart.restoreAttachment(): UIMessagePart {
-    val meta = metadata ?: return this
-    if (OMITTED_KEY !in meta && OMITTED_BYTES_KEY !in meta) return this
-    val cleaned = JsonObject(meta.filterKeys { it != OMITTED_KEY && it != OMITTED_BYTES_KEY }).takeUnless { it.isEmpty() }
-    return when (this) {
-        is UIMessagePart.Image -> copy(metadata = cleaned)
-        is UIMessagePart.Video -> copy(metadata = cleaned)
-        is UIMessagePart.Audio -> copy(metadata = cleaned)
-        is UIMessagePart.Document -> copy(metadata = cleaned)
-        else -> this
-    }
 }
 
 internal fun UIMessagePart.withOmission(bytes: Long): UIMessagePart {

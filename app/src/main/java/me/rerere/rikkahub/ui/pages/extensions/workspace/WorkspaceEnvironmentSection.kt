@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import me.rerere.rikkahub.data.db.entity.isSsh
+import me.rerere.rikkahub.data.db.entity.capabilities
+import me.rerere.rikkahub.data.db.entity.sshSettings
+import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues

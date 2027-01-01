@@ -1,12 +1,10 @@
 package me.rerere.rikkahub.data.repository
 
 import androidx.test.platform.app.InstrumentationRegistry
-import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
-import me.rerere.rikkahub.data.files.FilesManager
 import org.junit.After
 import org.junit.Before
 import java.io.File
@@ -38,7 +36,6 @@ abstract class ConversationRepositoryFixture {
             messageNodeDAO = database.messageNodeDao(),
             favoriteDAO = database.favoriteDao(),
             database = database,
-            filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
             messageFtsManager = MessageFtsManager(database),
             toolOutputStore = toolOutputStore,
         )

@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
+import me.rerere.rikkahub.data.db.entity.capabilities
 import kotlinx.coroutines.flow.Flow
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
