@@ -271,12 +271,14 @@ class ChatRequestFactory(
         prepareContext: suspend (List<UIMessage>, StepRequest?, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         executorTools: List<Tool>,
         validateBudget: () -> Unit,
+        beforeDispatch: suspend () -> Unit = {},
     ): Pair<AgentRequest, AgentHooks> {
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         val request = turn.agentRequest(providerManager, usageRecorder, messages, executorTools) {
             validateBudget()
             check(!includesWorkspace || turn.workspaceCurrent()) { "Conversation environment changed" }
+            beforeDispatch()
         }
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)

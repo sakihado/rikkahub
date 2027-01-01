@@ -34,6 +34,7 @@ import kotlinx.coroutines.completeWith
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentProgress
 import me.rerere.ai.agent.RetryAttempt
+import me.rerere.ai.core.Tool
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.ai.ui.ToolApprovalState
@@ -67,6 +68,7 @@ internal class ConversationTurnCoordinator(
     private val sessionManager: ConversationSessionManager,
     private val conversationStore: DatabaseConversationStore,
     private val turnEngine: TurnEngine,
+    private val collaboration: SessionCollaboration,
     private val acp: AcpTurnHost,
     private val diagnostics: ChatDiagnostics,
     private val postTurnCoordinator: PostTurnCoordinator,
@@ -443,6 +445,7 @@ internal class ConversationTurnCoordinator(
         external: PreparedTurn? = null,
         firstSend: Boolean = false,
         confirmed: Conversation? = null,
+        assignmentGuard: (suspend (Conversation, Boolean) -> Unit)? = null,
     ): TurnOutcome {
         val conversationId = session.id
         val debugRequestId = diagnostic?.send ?: continuationReceipt
@@ -557,6 +560,7 @@ internal class ConversationTurnCoordinator(
         ) prepare@{ conversation ->
             if (external != null) return@prepare external
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
+            assignmentGuard?.invoke(conversation, false)
             val inputs = settingsStore.settingsFlow.value.chatInputs(conversation)
             // A queued send can suspend in the initial flush. Do not let a changed target
             // inherit the receipt checked at dequeue. A user-approved continuation is a new claim.
@@ -616,7 +620,8 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val executors = turn.executorsForTurn(!access.canDirect)
+            val assignment = if (turn.options?.exposed?.functions == true) collaboration.toolFor(session, access) else null
+            val executors = turn.executorsForTurn(!access.canDirect, assignment)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
@@ -626,6 +631,7 @@ internal class ConversationTurnCoordinator(
                     executorTools = executors,
                     prepareContext = maintenance::prepare,
                     validateBudget = maintenance::validateBudget,
+                    beforeDispatch = { assignmentGuard?.invoke(session.committed.value, true) },
                 )
             }
             PreparedTurn(
@@ -705,12 +711,12 @@ internal suspend fun ConversationSession.commitQueuedMessage(queued: QueuedMessa
     // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
     // 不回复时留在收件箱，这一轮结束后单独开一轮
     val notices = if (queued.answer) inbox.takeNotices() else emptyList()
-    val submitted = acceptInput(queued) {
-        it.appendNotices(notices).addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput()))
-            .retireOrphanedPending()
-    }
+    val submitted = acceptInput(queued) { it.appendNotices(notices).appendOpening(queued) }
     return queued.answer && submitted.config?.pendingFirstSend == true
 }
+
+internal fun Conversation.appendOpening(queued: QueuedMessage) =
+    addCandidate(Uuid.random(), HistoryCandidate.input(queued.asHistoryInput())).retireOrphanedPending()
 
 /** Submitting a message is not a binding. Preserve any newer model choice made during setup. */
 internal suspend fun ConversationSession.confirmFirstSend(preset: Uuid) {
@@ -727,8 +733,11 @@ internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarg
     return copy(firstChatModels = firstChatModels + (preset to actual))
 }
 
-internal fun ChatTurnContext.executorsForTurn(delegated: Boolean) =
-    executorTools(if (delegated) allDebugTools else emptySet())
+internal fun ChatTurnContext.executorsForTurn(restricted: Boolean, assignment: Tool? = null) =
+    executorTools(if (restricted) allDebugTools else emptySet()).let { tools ->
+        if (restricted || assignment == null || tools.any { it.name == assignment.name }) tools
+        else (tools + assignment).sortedBy { it.name }
+    }
 
 internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Settings, send: String?, edit: String?) {
     val resources = settings.localResources(chat, includeLegacyMemory = false)

@@ -40,11 +40,16 @@ data class QueuedMessage(
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
     val diagnostic: DiagnosticDispatch? = null,
+    // Direct handoff only: never exposed as an editable or restorable queue item.
+    internal val assignment: InputOrigin.Assignment? = null,
     internal val savedPersonal: Boolean = false,
 ) : InboxItem {
     val debugRequestId get() = diagnostic?.send
     val editedBy get() = diagnostic?.edit
-    val isDelegated get() = diagnostic != null
+    val isDelegated get() = diagnostic != null || assignment != null
+    init {
+        if (assignment != null) require(id == assignment.call && answer && !savedPersonal && diagnostic == null && reply == null)
+    }
     internal fun durable(): QueuedInput? {
         if (!savedPersonal) return null
         check(!isDelegated && reply == null)
@@ -54,7 +59,7 @@ data class QueuedMessage(
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
 internal fun QueuedMessage.asHistoryInput() = HistoryInput(
-    origin = diagnostic?.let { InputOrigin.Delegated(it.edit ?: it.send) } ?: InputOrigin.User,
+    origin = assignment ?: diagnostic?.let { InputOrigin.Delegated(it.edit ?: it.send) } ?: InputOrigin.User,
     parts = parts,
     id = id,
 )
@@ -143,6 +148,9 @@ class ConversationInbox {
         val restored = inputs.map { QueuedMessage(it.id, it.parts, it.answer, savedPersonal = true) }
         mutableState.value = InboxState(restored + state.value.items, paused = true)
     }
+
+    /** A cross-session work order cannot overtake a message, consume a notice, or resume a pause. */
+    internal fun acceptsDirect() = state.value.let { !it.paused && it.items.isEmpty() }
 
     private var stopNumber = 0L
 

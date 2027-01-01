@@ -186,6 +186,23 @@ internal class ChatService(
         },
     )
 
+    // Local confirmation port only. No public action or everyday UI until the D05 gate.
+    internal val collaboration: SessionCollaboration = SessionCollaboration(
+        sessions = sessionManager,
+        loadExisting = { initializeSession(it, createIfMissing = false) },
+        resources = { settingsStore.settingsFlow.value.localResources(it) },
+        workspace = { chat ->
+            val options = requestFactory.options(settingsStore.settingsFlow.value.localOptions(chat), chat, false)
+            options.environment.workspaceKey?.takeIf { options.environment.workspaceReady }
+        },
+        launchJob = { id, block -> launchGenerationJob(id, block = block) },
+        runReceived = { session, committed, guard ->
+            turnCoordinator.runTurn(session, firstSend = committed.config?.pendingFirstSend == true,
+                confirmed = committed, assignmentGuard = guard)
+            _generationDoneFlow.emit(session.id)
+        },
+    )
+
     private val turnCoordinator: ConversationTurnCoordinator = ConversationTurnCoordinator(
         context = context,
         appEventBus = appEventBus,
@@ -194,6 +211,7 @@ internal class ChatService(
         sessionManager = sessionManager,
         conversationStore = conversationStore,
         turnEngine = TurnEngine(),
+        collaboration = collaboration,
         acp = AcpTurnHost { workspaceRepository.acpTarget(it) },
         diagnostics = diagnostics,
         postTurnCoordinator = postTurnCoordinator,
@@ -354,13 +372,13 @@ internal class ChatService(
             override fun stopTargetJobs(target: ConversationSession): List<Job> = target.stop()
 
             override fun submitTargetAction(id: Uuid, action: ConversationAction.Immediate, requestId: String) =
-                submit(id, action, requestId)
+                submit(id, action, DiagnosticDispatch(requestId))
 
             override suspend fun performTargetAction(
                 id: Uuid,
                 action: ConversationAction,
                 requestId: String,
-            ): ActionResult = perform(id, action, requestId)
+            ): ActionResult = perform(id, action, DiagnosticDispatch(requestId))
         },
     )
 
@@ -521,13 +539,13 @@ internal class ChatService(
 
     override fun submit(id: Uuid, action: ConversationAction.Control) = submit(id, action, null)
 
-    private fun submit(id: Uuid, action: ConversationAction.Immediate, requestId: String?) {
+    private fun submit(id: Uuid, action: ConversationAction.Immediate, diagnostic: DiagnosticDispatch?) {
         when (action) {
-            is ConversationAction.Send -> sendDelegated(id, action.parts, action.answer, checkNotNull(requestId))
+            is ConversationAction.Send -> sendDelegated(id, action.parts, action.answer, checkNotNull(diagnostic))
             is ConversationAction.Regenerate -> {
-                turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId?.let { DiagnosticDispatch(it) })
+                turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, diagnostic)
             }
-            is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId?.let { DiagnosticDispatch(it) })
+            is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, diagnostic)
             ConversationAction.ResumeQueue -> resumeInbox(id)
         }
     }
@@ -537,15 +555,16 @@ internal class ChatService(
 
     override suspend fun perform(id: Uuid, action: ConversationAction) = perform(id, action, null)
 
-    private suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
+    private suspend fun perform(id: Uuid, action: ConversationAction, diagnostic: DiagnosticDispatch?): ActionResult {
+        val requestId = diagnostic?.send
         when (action) {
             is ConversationAction.Regenerate -> {
-                if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId?.let { DiagnosticDispatch(it) })) {
+                if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, diagnostic)) {
                     throw ConversationRejected.Stale("Conversation is busy or changed before regenerate")
                 }
             }
             is ConversationAction.Send -> {
-                if (requestId != null) submit(id, action, requestId)
+                if (diagnostic != null) submit(id, action, diagnostic)
                 else return sessionManager.withSession(id) { session ->
                     require(!action.parts.isEmptyInputMessage())
                     val input = QueuedInput(Uuid.random(), action.parts.toList(), action.answer)
@@ -558,10 +577,10 @@ internal class ChatService(
             }
             is ConversationAction.EditQueued -> return changeQueue(id, action.itemId, action.parts, requestId)
             is ConversationAction.RemoveQueued -> return changeQueue(id, action.itemId, null, requestId)
-            is ConversationAction.Immediate -> submit(id, action, requestId)
+            is ConversationAction.Immediate -> submit(id, action, diagnostic)
             ConversationAction.Stop -> stop(id, expected = null)
             is ConversationAction.Supplement -> {
-                require(requestId == null && action.target.run.conversationId == id)
+                require(diagnostic == null && action.target.run.conversationId == id)
                 checkNotNull(turnCoordinator.supplement(action)) {
                     "回答或补充已变化，未提交"
                 }
@@ -703,14 +722,14 @@ internal class ChatService(
         conversationId: Uuid,
         content: List<UIMessagePart>,
         answer: Boolean = true,
-        debugRequestId: String,
+        diagnostic: DiagnosticDispatch,
     ) {
         if (content.isEmptyInputMessage()) return
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(content, answer, diagnostic = DiagnosticDispatch(debugRequestId))
-            diagnostics.progress(debugRequestId, "queued")
+            session.inbox.enqueue(content, answer, diagnostic = diagnostic)
+            diagnostics.progress(diagnostic.send, "queued")
             dispatchInbox(conversationId)
         }
     }
@@ -806,6 +825,7 @@ internal class ChatService(
             Revocation.WORKSPACE -> {
                 backgroundShellManager.detachConversation(id, appScope)
                 shellApprovalStore?.clearConversation(id.toString())
+                collaboration.forget(id)
                 crossSessionCoordinator.revokeConversation(id)
             }
             Revocation.SHELL -> {
@@ -833,7 +853,10 @@ internal class ChatService(
 
     override suspend fun deleteConversation(conversationId: Uuid) {
         try {
-            conversationStore.deleteConversation(conversationId, crossSessionCoordinator::revokeConversation)
+            conversationStore.deleteConversation(conversationId) {
+                collaboration.forget(it)
+                crossSessionCoordinator.revokeConversation(it)
+            }
         } finally {
             // The store can be interrupted after the main deletion but before auxiliary cleanup.
             diagnostics.contextJournal.clear(conversationId)

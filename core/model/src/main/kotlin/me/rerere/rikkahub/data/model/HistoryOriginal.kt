@@ -26,6 +26,17 @@ sealed interface InputOrigin {
     // A revision of a v1 delegated message has provenance but no recorded request ID.
     @Serializable @SerialName("delegated") data class Delegated(val requestId: String?) : InputOrigin
     @Serializable @SerialName("runtime") data object Runtime : InputOrigin
+
+    // The receiver's input ID is the sender's locally assigned call ID. All fields are
+    // evidence, never a bearer credential. Edits/forks may quote but cannot issue this work.
+    @Serializable @SerialName("assignment")
+    data class Assignment(
+        val grantId: Uuid, val sender: Uuid, val reply: Uuid, val execution: Uuid,
+        val branch: String, val call: Uuid, val receiver: Uuid,
+    ) : InputOrigin
+
+    @Serializable @SerialName("report")
+    data class Report(val assignment: Assignment) : InputOrigin
 }
 
 /** The opening input has its candidate's ID. Inside an answer this is a supplement or a runtime notice. */

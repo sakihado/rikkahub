@@ -8,6 +8,8 @@ import me.rerere.rikkahub.data.model.originalRows
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import me.rerere.ai.agent.LocalInvocation
+import me.rerere.rikkahub.data.model.InputOrigin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -182,6 +184,26 @@ class ConversationSession(
         if (activeReply !== turn || turn.settled) return
         val run = turn.target?.run ?: return
         _liveSupplementStep.value = stepId?.let { LiveSupplementStep(run.id, it, selectedIds, sending) }
+    }
+
+    /** Tool arguments cannot name a sender or mint a dispatch. Verify both the active slot and
+     * its durable local call, not the provider ID or a matching historical tool card. */
+    @Synchronized
+    internal fun assignment(
+        invocation: LocalInvocation, grant: Uuid, receiver: Uuid,
+    ): InputOrigin.Assignment? {
+        val turn = activeReply ?: return null
+        val site = turn.target ?: return null
+        if (turn.settled || turn.incarnation != incarnation || turn.slot != jobToken || getJob()?.isActive != true ||
+            invocation.replyId != site.replyId || site.run.diagnostic || site.run.conversationId != id) return null
+        val chat = committed.value
+        if (!chat.owns(site) || !chat.turnAccess().canDirect) return null
+        val call = chat.replyNode?.selectedCandidate?.calls?.get(invocation.callId) ?: return null
+        if (call.retired || !call.unknown || call.dispatch?.executionId != site.run.id ||
+            call.declaration.name != ASSIGN_SESSION || call.declaration.executionScope != grant.toString() ||
+            lastWritten.replyNode?.selectedCandidate?.calls?.get(invocation.callId) != call) return null
+        return InputOrigin.Assignment(grant, id, site.replyId, site.run.id,
+            site.run.branchKey, invocation.callId, receiver)
     }
 
     /** Verify real execution ownership for a delegated call without clearing display retired flags. */
@@ -695,6 +717,7 @@ class ConversationSession(
     /** The speculative append never becomes the baseline of a later unrelated flush on failure. */
     internal suspend fun acceptInput(
         queued: QueuedMessage, checkpoint: Boolean = false,
+        beforeCommit: (suspend () -> Unit)? = null,
         transform: (Conversation) -> Conversation,
     ): Conversation = writeMutex.withLock {
         check(!deleted && isInitialized)
@@ -703,7 +726,7 @@ class ConversationSession(
         try {
             // Appending an input always changes the selected branch. Apply the same invalidation
             // as tryUpdate, including add-only input in an ACP chat, *before* the SQL commit.
-            flushLocked(reason, {}, input = queued, contextEdit = { base ->
+            flushLocked(reason, {}, input = queued, beforeCommit = beforeCommit, contextEdit = { base ->
                 val next = transform(base).withRegeneration(null)
                 if (next.config?.acp?.needsReset == true && next.config?.acp?.binding == null) next
                 else next.invalidateAcpBinding()
@@ -749,6 +772,7 @@ class ConversationSession(
         expectedDraft: Int = incarnation,
         contextEdit: ((Conversation) -> Conversation)? = null,
         input: QueuedMessage? = null,
+        beforeCommit: (suspend () -> Unit)? = null,
     ): Conversation {
         val checkpoint = reason == ConversationWriteReason.CHECKPOINT
         if (!isInitialized) {
@@ -819,6 +843,7 @@ class ConversationSession(
         val commitResult = withContext(NonCancellable) {
             try {
                 runCatching {
+                    beforeCommit?.invoke()
                     input?.durable()?.let { store.writeInput(previous, current, it) }
                         ?: store.write(previous, current, reason)
                 }
@@ -1144,10 +1169,13 @@ class ConversationSession(
     val canStartNextTurn: Boolean
         get() = currentJob == null && !committed.value.isAwaitingToolApproval
 
-    internal val canSwitchPreset: Boolean
+    /** A new exclusive operation must not replace work still settling, even after cancellation. */
+    internal val idleForExclusiveWork: Boolean
         @Synchronized get() = canStartNextTurn && activeReply?.settled != false && activeJobs.isEmpty() &&
             remotePermission.value == null && submittingMessage == null && inbox.state.value.items.isEmpty() &&
             subagents.state.value.values.none { it.durationMs == null }
+
+    internal val canSwitchPreset get() = idleForExclusiveWork
 
     internal fun requireSwitchable() {
         check(canSwitchPreset) { "会话忙碌，请先结束生成、审批、队列及子任务" }

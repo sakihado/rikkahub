@@ -50,7 +50,7 @@ data class HistoryCandidate(
                     UserOrigin.USER -> InputOrigin.User
                     UserOrigin.DELEGATED -> InputOrigin.Delegated(null)
                     UserOrigin.RUNTIME -> InputOrigin.Runtime
-                    UserOrigin.AUTHORED, null -> null
+                    UserOrigin.AUTHORED, UserOrigin.ASSIGNMENT, UserOrigin.REPORT, null -> null
                 }
                 else -> null
             }
@@ -121,7 +121,8 @@ data class HistoryCandidate(
                 is HistoryInput -> when (item.origin) {
                     InputOrigin.User -> supplements.add(item.id)
                     InputOrigin.Runtime -> Unit
-                    is InputOrigin.Delegated -> error("Delegated input is not a user supplement")
+                    is InputOrigin.Delegated, is InputOrigin.Assignment, is InputOrigin.Report ->
+                        error("Delegated input is not a user supplement")
                 }
                 is ModelStep -> {
                     if (runs.isNotEmpty()) require(run != null && item.executionId == run.id && item.source.sameTarget(run.source))

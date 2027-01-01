@@ -21,6 +21,8 @@ fun HistoryInput.material(candidate: HistoryCandidate, step: ModelStep? = null) 
         InputOrigin.User -> UserOrigin.USER
         is InputOrigin.Delegated -> UserOrigin.DELEGATED
         InputOrigin.Runtime -> UserOrigin.RUNTIME
+        is InputOrigin.Assignment -> UserOrigin.ASSIGNMENT
+        is InputOrigin.Report -> UserOrigin.REPORT
     }),
 )
 

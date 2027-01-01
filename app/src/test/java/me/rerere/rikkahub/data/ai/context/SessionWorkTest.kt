@@ -315,7 +315,10 @@ class SessionWorkTest {
             assertTrue(h.work.decisions.isEmpty())
             return staged
         }
-        for (row in listOf(authored, delegated, runtime)) {
+        val work = listOf(UserOrigin.ASSIGNMENT, UserOrigin.REPORT).map { origin ->
+            personal.copy(id = Uuid.random(), originalSite = OriginalSite(Uuid.random(), null, origin = origin))
+        }
+        for (row in listOf(authored, delegated, runtime) + work) {
             for (ref in listOf(row.bodyRef(), "last_user")) assertFalse(stage(listOf(personal, row), ref))
         }
         assertFalse(stage(listOf(quoted), partRef(quoted.id, 0)))

@@ -6,7 +6,7 @@ import kotlin.uuid.Uuid
 
 /** Provenance only, never an execution credential. No request identifiers in projections. */
 @kotlinx.serialization.Serializable
-enum class UserOrigin { USER, DELEGATED, RUNTIME, AUTHORED }
+enum class UserOrigin { USER, DELEGATED, RUNTIME, AUTHORED, ASSIGNMENT, REPORT }
 
 /** UIMessage.id is the immutable input, response or settlement ID, not the answer ID.
  * Block numbers are local to that original. A call's visible version also depends on its joins. */

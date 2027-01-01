@@ -117,7 +117,7 @@ class ChatRequestFactoryBindingTest {
                     d.checkDispatch(current, settings, item.debugRequestId, item.editedBy)
                     true
                 }, tools = listOf(buildDebugActionTool(), buildDebugReadTool { error("no diagnostic read") }))
-            val tools = turn.executorsForTurn(item.isDelegated)
+            val tools = turn.executorsForTurn(item.isDelegated, buildDebugActionTool().copy(name = "assign_session"))
             assertTrue(tools.isEmpty())
             val request = AgentRequest(manager.getProviderByType(turn.providerSetting), turn.providerSetting,
                 listOf(item.asUserMessage()), tools, stream = false, checkBinding = { check(turn.bindingIsCurrent()) })
@@ -134,7 +134,7 @@ class ChatRequestFactoryBindingTest {
                 assertTrue(result.getOrThrow() is AgentEvent.Finished)
                 val body = bodies.single()
                 assertTrue(body, "\"model\":\"bound\"" in body && "after-edit" in body)
-                assertFalse("before-edit" in body || "debug_action" in body || "debug_read" in body)
+                assertFalse("before-edit" in body || "debug_action" in body || "debug_read" in body || "assign_session" in body)
             } else {
                 assertTrue(result.isFailure)
                 assertEquals(0, bodies.size)

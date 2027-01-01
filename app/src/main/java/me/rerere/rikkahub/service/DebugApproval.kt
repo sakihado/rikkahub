@@ -9,7 +9,10 @@ import me.rerere.rikkahub.utils.JsonInstant
 import java.security.MessageDigest
 
 /** Excludes history and list fields. Re-evaluate the actual target and grants, not the source preset. */
-internal fun Conversation.debugScopeKey(resources: LocalResources): String {
+internal fun Conversation.debugScopeKey(resources: LocalResources) = controlledScopeKey(resources)
+
+/** Shared destination check, not a shared grant. Collaboration separately checks the workspace incarnation. */
+internal fun Conversation.controlledScopeKey(resources: LocalResources): String {
     val choices = checkNotNull(config)
     val permissions = listOf(
         dataScopeId.toString(), choices.workspaceId.toString(), choices.skills.sorted().toString(),

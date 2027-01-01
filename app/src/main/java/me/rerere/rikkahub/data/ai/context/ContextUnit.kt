@@ -172,7 +172,7 @@ data class MessageContextStatus(
     // Legacy readers still consume this bit; never accept a separate source of truth.
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault
-    val delegated: Boolean = origin == UserOrigin.DELEGATED
+    val delegated: Boolean = origin == UserOrigin.DELEGATED || origin == UserOrigin.ASSIGNMENT || origin == UserOrigin.REPORT
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault
     val whole = !excluded && bodyPinned && tools.all { it.pinned }
