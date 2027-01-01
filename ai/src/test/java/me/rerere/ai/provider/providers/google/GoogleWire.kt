@@ -101,10 +101,12 @@ internal suspend fun mixedRound(
     result: String = "verified-weather",
     model: Model = Model("demo", abilities = listOf(ModelAbility.TOOL)),
     parallel: Boolean = false,
-): MixedRound {
-    val wire = GoogleWire(listOfNotNull(
+    searchParts: List<String> = listOf(
         """{"toolCall":{"toolType":"GOOGLE_SEARCH_WEB","args":{"queries":["private-query"]},"id":"server-1"},"thoughtSignature":"call-$signature"}""",
         """{"toolResponse":{"toolType":"GOOGLE_SEARCH_WEB","response":{"text":"$result"},"id":"server-1"},"thoughtSignature":"response-$signature"}""",
+    ),
+): MixedRound {
+    val wire = GoogleWire(searchParts + listOfNotNull(
         """{"functionCall":{"name":"save_weather","args":{"value":"sunny"},"id":"local-1"},"thoughtSignature":"local-$signature"}""",
         if (parallel) """{"functionCall":{"name":"save_weather","args":{"value":"rainy"},"id":"local-2"}}""" else null,
     ))

@@ -97,27 +97,40 @@ internal fun ProviderSetting.Google.thoughtSignatureOrigin(): String = when {
     }
 }
 
-internal fun UIMessagePart.ServerTool.toGoogleServerToolParts(
+/** The stored representation groups each result with its call. Only restore wire order
+ * inside a contiguous run of native server tools, never across a step or another part. */
+private fun List<UIMessagePart.ServerTool>.toGoogleServerToolParts(
     replayContext: ThoughtReplayContext,
 ): List<JsonObject> {
-    if (replayContext.ignoreSignatures) {
-        return readableResult().takeIf { it.isNotBlank() }?.let { result ->
-            listOf(buildJsonObject {
-                put("text", "[Previous server tool result: $toolName]\n$result")
-            })
-        }.orEmpty()
+    if (replayContext.ignoreSignatures) return mapNotNull { tool ->
+        tool.readableResult().takeIf { it.isNotBlank() }?.let { result ->
+            buildJsonObject { put("text", "[Previous server tool result: ${tool.toolName}]\n$result") }
+        }
     }
+    val records = mapNotNull { it.metadataAs<ServerToolMetadata>() }.filter {
+        it.protocol == null || it.protocol == ServerToolProtocol.GOOGLE_GENERATE_CONTENT
+    }
+    val paired = records.flatMap { record ->
+        val parts = listOfNotNull(record.call, record.result)
+        if (replayContext.isForeignOrUnknown(record.signatureOrigin)) parts.map { it.stripThoughtSignature() }
+        else parts
+    }
+    if (records.size < 2 || paired.size != 2 * records.size) return paired
 
-    val metadata = metadataAs<ServerToolMetadata>()
-    val protocol = metadata?.protocol
-    if (protocol != null && protocol != ServerToolProtocol.GOOGLE_GENERATE_CONTENT) {
-        return emptyList()
+    // Old SSE histories have event-local indices. Missing, repeated or reset positions
+    // cannot establish an order; preserve the original pair order instead of guessing.
+    val indices = mutableListOf<Int>()
+    var previousCall = -1
+    for (record in records) {
+        val call = record.callIndex ?: return paired
+        val result = record.resultIndex ?: return paired
+        if (call <= previousCall || result <= call) return paired
+        indices += call
+        indices += result
+        previousCall = call
     }
-    val stripForeignSignature = replayContext.isForeignOrUnknown(metadata?.signatureOrigin)
-    return buildList {
-        metadata?.call?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-        metadata?.result?.let { add(if (stripForeignSignature) it.stripThoughtSignature() else it) }
-    }
+    if (indices.toSet().size != indices.size) return paired
+    return paired.indices.sortedBy { indices[it] }.map { paired[it] }
 }
 
 private fun JsonObject.stripThoughtSignature(): JsonObject {
@@ -634,9 +647,17 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     ) {
         val modelParts = mutableListOf<JsonObject>()
         val calls = mutableListOf<UIMessagePart.Tool>()
+        val servers = mutableListOf<UIMessagePart.ServerTool>()
         var followingParts = 0
 
+        fun flushServers() {
+            if (servers.isEmpty()) return
+            modelParts += servers.toGoogleServerToolParts(replayContext)
+            servers.clear()
+        }
+
         fun flushStep() {
+            flushServers()
             if (modelParts.isNotEmpty()) add(buildJsonObject {
                 put("role", "model")
                 put("parts", JsonArray(modelParts.toList()))
@@ -651,6 +672,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         for (part in message.parts) {
+            if (part !is UIMessagePart.ServerTool) flushServers()
             if (part is UIMessagePart.Tool && part.isExecuted) {
                 if (calls.isNotEmpty() && part.stepIndex != calls.last().stepIndex) flushStep()
                 modelParts += part.toFunctionCallPart(replayContext, isFirstInBatch = calls.isEmpty())
@@ -658,7 +680,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 followingParts = part.followingPartCount
             } else {
                 if (calls.isNotEmpty() && followingParts == 0) flushStep()
-                modelParts += part.toGoogleParts(replayContext)
+                if (part is UIMessagePart.ServerTool) servers += part
+                else part.toGooglePart(replayContext)?.let(modelParts::add)
                 if (followingParts > 0) followingParts--
             }
         }
@@ -669,7 +692,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         message: UIMessage,
         replayContext: ThoughtReplayContext,
     ) {
-        val parts = message.parts.flatMap { it.toGoogleParts(replayContext) }
+        val parts = message.parts.flatMap { part ->
+            if (part is UIMessagePart.ServerTool) listOf(part).toGoogleServerToolParts(replayContext)
+            else listOfNotNull(part.toGooglePart(replayContext))
+        }
         if (parts.isEmpty()) return
         add(buildJsonObject {
             put("role", commonRoleToGoogleRole(message.role))
@@ -677,13 +703,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 parts.forEach { add(it) }
             }
         })
-    }
-
-    private fun UIMessagePart.toGoogleParts(
-        replayContext: ThoughtReplayContext = ThoughtReplayContext(),
-    ): List<JsonObject> = when (this) {
-        is UIMessagePart.ServerTool -> toGoogleServerToolParts(replayContext)
-        else -> listOfNotNull(toGooglePart(replayContext))
     }
 
     private fun UIMessagePart.toGooglePart(

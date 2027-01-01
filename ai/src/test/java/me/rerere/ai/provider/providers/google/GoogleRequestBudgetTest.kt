@@ -2,8 +2,11 @@ package me.rerere.ai.provider.providers.google
 
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
@@ -19,11 +22,14 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.GoogleFileDataMetadata
+import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.util.AndroidRequestFiles
+import me.rerere.ai.util.json
 import me.rerere.ai.util.measurementPayload
 import me.rerere.ai.util.replayPayload
 import me.rerere.ai.util.replayTarget
@@ -78,6 +84,79 @@ class GoogleRequestBudgetTest {
             assertEquals(base, downgraded(signed))
             assertEquals(base.first + pad.length to base.second + pad.length, downgraded(text))
         }
+    }
+
+    @Test
+    fun `interleaved Google searches keep signed wire order and byte deltas in JSON`() = runTest {
+        checkSearchOrder(stream = false)
+    }
+
+    @Test
+    fun `interleaved Google searches keep signed wire order and byte deltas across SSE events`() = runTest {
+        checkSearchOrder(stream = true)
+    }
+
+    private suspend fun checkSearchOrder(stream: Boolean) {
+        val route = simulatedGoogle()
+        val model = Model("demo", abilities = listOf(ModelAbility.TOOL))
+        fun call(id: String) = """{"toolCall":{"toolType":"GOOGLE_SEARCH_WEB","id":"$id",""" +
+            """"args":{"queries":["query-$id"]}},"thoughtSignature":"call-$id"}"""
+        fun result(id: String) = """{"toolResponse":{"toolType":"GOOGLE_SEARCH_WEB","id":"$id",""" +
+            """"response":{"text":"result-$id"}},"thoughtSignature":"response-$id"}"""
+        val events = listOf(call("A"), call("B"), result("A"), result("B"))
+        suspend fun replay(parts: List<String>): MixedRound {
+            val round = mixedRound(route, stream, model = model, searchParts = parts)
+            val contents = round.packets.last().body.getValue("contents").jsonArray
+            assertEquals(3, contents.size)
+            val sent = contents[1].jsonObject.getValue("parts").jsonArray.map { it.jsonObject }
+            // Compare with raw server events, never the already paired display representation.
+            assertEquals(parts.map { json.parseToJsonElement(it) }, sent.dropLast(1))
+            assertEquals(JsonPrimitive("local-signed"), sent.last()["thoughtSignature"])
+            val response = contents[2].jsonObject.getValue("parts").jsonArray.single().jsonObject
+            assertEquals(JsonPrimitive("local-1"), sent.last().getValue("functionCall").jsonObject["id"])
+            assertEquals(JsonPrimitive("local-1"), response.getValue("functionResponse").jsonObject["id"])
+            val servers = round.second.messages.last().parts.filterIsInstance<UIMessagePart.ServerTool>()
+            assertEquals(listOf("A", "B"), servers.map { it.toolCallId })
+            for (server in servers) {
+                val meta = checkNotNull(server.metadataAs<ServerToolMetadata>())
+                assertEquals(sent.indexOf(meta.call), meta.callIndex)
+                assertEquals(sent.indexOf(meta.result), meta.resultIndex)
+            }
+            return round
+        }
+        val base = replay(events)
+        val pad = "s".repeat(4096)
+        val larger = replay(events.map { it.replace("response-A", "response-A$pad").replace("call-B", "call-B$pad") })
+        val delta = larger.packets.last().bytes - base.packets.last().bytes
+        assertEquals(2L * pad.length, delta)
+        assertEquals(delta, larger.measured.last() - base.measured.last())
+        assertEquals(base.measured.first(), larger.measured.first())
+        // This must not turn into a blanket calls-first or results-in-call-order rule.
+        replay(listOf(call("A"), call("B"), result("B"), result("A")))
+        replay(listOf(call("A"), result("A"), call("B"), result("B")))
+        checkLegacyOrder(route, base.second, stream)
+    }
+
+    private suspend fun checkLegacyOrder(route: ProviderSetting.Google, step: StepRequest, stream: Boolean) {
+        val wire = GoogleWire()
+        val original = json.encodeToString(step.messages)
+        val assistant = step.messages.last()
+        for (indices in listOf(listOf(null, null, null, null), listOf(0, 1, 0, 1), listOf(2, 3, 0, 1))) {
+            val paired = mutableListOf<JsonObject>()
+            val legacy = assistant.copy(parts = assistant.parts.map { part ->
+                if (part !is UIMessagePart.ServerTool) return@map part
+                val meta = checkNotNull(part.metadataAs<ServerToolMetadata>())
+                val offset = paired.size
+                paired += checkNotNull(meta.call)
+                paired += checkNotNull(meta.result)
+                part.copy(metadata = meta.copy(callIndex = indices[offset], resultIndex = indices[offset + 1]).toMetadata())
+            })
+            val history = step.messages.dropLast(1) + legacy
+            val packet = wire.send(route, history, step.params, stream)
+            val row = packet.body.getValue("contents").jsonArray[1].jsonObject
+            assertEquals(paired, row.getValue("parts").jsonArray.dropLast(1))
+        }
+        assertEquals(original, json.encodeToString(step.messages))
     }
 
     @Test
