@@ -261,7 +261,7 @@ internal class ChatService(
         if (failed) {
             diagnostics.record(session.id, phase = "error", kind = "job_finished", error = cause)
         }
-        // 取消只来自停止（已自行暂停）或删除，这里再暂停会盖掉停止后用户发送时恢复的队列
+        // 停止自行暂停；删除或首发前撤回单项交付也不是生成故障。不能在这里误停后续收件。
         if (cause != null && cause !is CancellationException) session.inbox.pause()
         if (session.committed.value.isAwaitingToolApproval) {
             session.inbox.failReplyWaiters(context.getString(R.string.chat_page_voice_tool_approval))

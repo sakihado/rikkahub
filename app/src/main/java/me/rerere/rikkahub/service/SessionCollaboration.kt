@@ -167,8 +167,11 @@ internal class SessionCollaboration(
         return synchronized(session) {
             val opening = session.committed.value.turnAccess().opening ?: return null
             val slot = session.runningFor(opening) ?: return null
-            val visit = synchronized(this) { grants[order.sender]?.visits?.get(order.receiver to opening) }
-            if (visit?.order == order) WorkStop(order.receiver, opening, slot) else null
+            synchronized(this) {
+                val visit = grants[order.sender]?.visits?.get(order.receiver to opening) ?: return null
+                if (visit.order != order || visit.workerSlot != slot || !current(visit) || visit.terminal != null) return null
+                WorkStop(order.receiver, opening, slot)
+            }
         }
     }
 
@@ -257,6 +260,12 @@ internal class SessionCollaboration(
             if (!matches) invalidate(it, "Execution destination changed; confirm a new scope")
             matches
         }
+        if (visit?.order != null) {
+            // Only a live receiver or its admitted continuation binds the actual slot. Never
+            // infer execution ownership from a selected historical input when a stop arrives.
+            val slot = session.executionIdFor(checkNotNull(currentCoroutineContext()[Job]))
+            synchronized(this) { visit.workerSlot = slot }
+        }
         val controlled = visit != null || access.origin is InputOrigin.Assignment || access.origin is InputOrigin.Report
         if (!controlled || turn.options?.exposed?.functions != true) return base
         val tools = base.map { tool ->
@@ -344,23 +353,18 @@ internal class SessionCollaboration(
                 }
             }
 
-            override fun consumed(reader: LocalInvocation?) = update { task ->
-                if (reader?.replyId == task.reply && !task.scheduled) {
-                    task.consumed = true
-                    task.notice = null
-                }
-            }
+            override fun consumed() = update { task -> consume(task) }
 
             override fun lost() = update { it.lost = true }
 
-            private fun update(change: (ShellDependency) -> Unit) {
+            private fun update(change: CollaborationGrant.(ShellDependency) -> Unit) {
                 val wake = synchronized(this@SessionCollaboration) {
                     val grant = grants[source]?.takeIf { it.id == grantId } ?: return
                     val visit = grant.visits[key]?.takeIf(::current) ?: return
-                    change(visit.tasks[id] ?: return)
-                    visit.next()
+                    grant.change(visit.tasks[id] ?: return)
+                    visit.schedule()
                 }
-                if (wake != null) enqueue(wake)
+                if (wake != null) notifyDestination(wake)
             }
         }
 
@@ -385,15 +389,14 @@ internal class SessionCollaboration(
                 return
             }
             visit.terminal = result
-            visit.next()
+            visit.schedule()
         }
-        if (wake != null) enqueue(wake)
+        if (wake != null) notifyDestination(wake)
     }
 
-    private fun enqueue(wake: CollaborationWake) {
+    private fun notifyDestination(wake: CollaborationWake) {
         synchronized(this) {
-            if (!current(wake.visit)) return
-            wake.visit.grant.pending[wake.id] = wake
+            if (!current(wake.visit) || wake.id !in wake.visit.grant.pending) return
         }
         // A may be off screen or already evicted. A later slot release/resume also drains
         // the same queue. Never acquire two session monitors or hold a grant across IO.
@@ -404,7 +407,9 @@ internal class SessionCollaboration(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                failed(wake, "Conversation unavailable; verify manually")
+                synchronized(this@SessionCollaboration) {
+                    if (wake.id in wake.visit.grant.pending) failed(wake, "Conversation unavailable; verify manually")
+                }
             }
         }
     }
@@ -497,17 +502,24 @@ internal class SessionCollaboration(
             chat.appendOpening(message)
         }
         synchronized(this) {
-            check(current(producer))
+            if (!current(producer)) return // Accepted in SQL; no permission to open a turn.
             wake.tasks.forEach { it.notice = null }
             grant.visit(destination, input.id, order.takeUnless { wake.report })
         }
         runReceived(session, saved, PendingTurnStart(destination.workspace) { opening, live, chat ->
+            // Before first dispatch the *delivery* still owns admission. Withdrawing it is
+            // cancellation of this opening, not failure of a running director. Detach the
+            // provisional visit before TurnEngine publishes a durable cancellation.
+            synchronized(this@SessionCollaboration) {
+                if (!current(producer)) {
+                    grant.visits.remove(destination.id to input.id)
+                    throw CancellationException("Collaboration delivery withdrawn before dispatch")
+                }
+                check(wake.id in grant.wakes && wake.tasks.none { it.lost || it.consumed })
+            }
             check(opening.controlledScopeKey(live) == destination.scope && chat.id == destination.id)
             check(session.inbox.state.value.let { it.messages.isEmpty() && !it.paused })
             check(chat.turnAccess().opening == input.id && input.id !in chat.contextState.excludedMessages)
-            synchronized(this@SessionCollaboration) {
-                check(current(producer) && wake.id in grant.wakes && wake.tasks.none { it.lost || it.consumed })
-            }
         })
     }
 

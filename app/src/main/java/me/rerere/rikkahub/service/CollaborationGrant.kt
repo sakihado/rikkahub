@@ -30,6 +30,16 @@ internal class CollaborationGrant(val proposal: CollaborationProposal) {
         return latest.order?.call !in ended && !latest.finalized
     }
 
+    /** A read is final even before the exit callback or in a later turn. Once dispatch
+     * claims a batch, its own session slot excludes a competing reader. No quota refund. */
+    fun consume(task: ShellDependency) {
+        task.consumed = true
+        task.notice = null
+        val id = task.wakeId ?: return
+        val queued = pending[id] ?: return
+        if (queued.withdraw(task)) pending.remove(id)
+    }
+
     fun end(call: Uuid) {
         ended.add(call)
         pending.values.removeAll { it.visit.order?.call == call }
@@ -44,13 +54,20 @@ internal class CollaborationVisit(
     val opening: Uuid,
     val order: InputOrigin.Assignment?,
 ) {
+    // Updated only by an admitted execution, including an actual approval continuation.
+    // Another Job regenerating the same historical opening does not inherit this slot.
+    var workerSlot: Uuid? = null
     val tasks = mutableMapOf<String, ShellDependency>()
     var missing: String? = null
     var terminal: ReportSource? = null
     private var handedOff = false
     val finalized get() = handedOff && tasks.values.none { it.scheduled }
 
-    fun next(): CollaborationWake? {
+    /** Selection and queue insertion share the grant monitor with consumption. There is no
+     * gap where a scheduled task is neither withdrawable nor owned by the destination. */
+    fun schedule(): CollaborationWake? = next()?.also { grant.pending[it.id] = it }
+
+    private fun next(): CollaborationWake? {
         val result = terminal ?: return null
         if (handedOff) return null
         if (order == null) {
@@ -78,13 +95,19 @@ internal class CollaborationVisit(
 internal class CollaborationWake(
     val visit: CollaborationVisit,
     val result: ReportSource,
-    val tasks: List<ShellDependency>,
+    tasks: List<ShellDependency>,
 ) {
+    // The report/runtime distinction never changes, even when the last notice is read.
+    private val remaining = tasks.toMutableList()
+    val tasks: List<ShellDependency> get() = remaining
     val id = Uuid.random()
     val destination = if (tasks.isEmpty()) visit.grant.proposal.source else visit.endpoint
     val order = visit.order
     val report = tasks.isEmpty()
-    init { tasks.forEach { it.scheduled = true } }
+    init { tasks.forEach { it.wakeId = id } }
+
+    /** A batch keeps its other tasks and its original place in line. */
+    fun withdraw(task: ShellDependency): Boolean = remaining.remove(task) && remaining.isEmpty()
 
     fun notice() = HistoryInput(InputOrigin.Runtime, tasks.map { it.inputPart() }, id)
 }

@@ -140,11 +140,14 @@ data class ModelResponse(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val replayGroup: String? = null,
-    // A text-only step can be adopted for local reading even when the provider explicitly
-    // cut it short. Loop completion alone is then insufficient evidence for a work report.
+    // Keep the existing outputLimit wire form. Only the normalized restriction is evidence;
+    // never persist a provider's arbitrary finish string. Local display remains independent.
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val outputLimit: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val outputRejected: Boolean = false,
 ) : HistoryOriginal
 
 /** A human decision is already evidence before a tool produces any output. Never an execution grant. */

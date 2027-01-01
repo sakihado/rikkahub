@@ -6,8 +6,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import me.rerere.ai.agent.LocalInvocation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -314,8 +312,8 @@ class BackgroundShellManager(
         return bytes.decodeToString(0, length) to skipped
     }
 
-    private suspend fun withdrawNotice(conversationId: Uuid, id: String, handle: Handle) {
-        if (handle.receipt != null) handle.receipt.consumed(currentCoroutineContext()[LocalInvocation])
+    private fun withdrawNotice(conversationId: Uuid, id: String, handle: Handle) {
+        if (handle.receipt != null) handle.receipt.consumed()
         else _noticeEvents.tryEmit(BackgroundShellNoticeEvent.Withdrawn(conversationId, noticeKey(id)))
     }
 

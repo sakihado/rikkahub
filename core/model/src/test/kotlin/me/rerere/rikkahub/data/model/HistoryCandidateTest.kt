@@ -44,6 +44,12 @@ class HistoryCandidateTest {
         val wire = JsonInstant.encodeToString(response)
         assertFalse("outputLimit" in wire)
         assertFalse(JsonInstant.decodeFromString<ModelResponse>(wire).outputLimit)
+        assertFalse("outputRejected" in wire)
+        val legacy = JsonInstant.encodeToString(response.copy(outputLimit = true))
+        assertFalse("outputRejected" in legacy)
+        assertEquals(legacy, JsonInstant.encodeToString(JsonInstant.decodeFromString<ModelResponse>(legacy)))
+        val rejected = response.copy(outputRejected = true)
+        assertEquals(rejected, JsonInstant.decodeFromString<ModelResponse>(JsonInstant.encodeToString(rejected)))
         val order = InputOrigin.Assignment(Uuid.random(), Uuid.random(), answer.id, step.executionId,
             "branch", call.id, Uuid.random())
         val old = """{"assignment":${JsonInstant.encodeToString(order)}}"""

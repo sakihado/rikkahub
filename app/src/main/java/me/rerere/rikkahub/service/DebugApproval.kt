@@ -16,7 +16,9 @@ internal fun Conversation.controlledScopeKey(resources: LocalResources): String 
     val choices = checkNotNull(config)
     val permissions = listOf(
         dataScopeId.toString(), choices.workspaceId.toString(), choices.skills.sorted().toString(),
-        resources.target?.requestKey.orEmpty(), resources.child?.requestKey.orEmpty(),
+        // OCR may send existing attachments before the first main request. Its resolved
+        // route (not just the configured model id) is a destination of the same grant.
+        resources.target?.requestKey.orEmpty(), resources.child?.requestKey.orEmpty(), resources.ocr?.requestKey.orEmpty(),
         JsonInstant.encodeToString(resources.search), JsonInstant.encodeToString(choices.localTools),
         JsonInstant.encodeToString(resources.servers), choices.web.toString(),
         resources.access.memoryId.orEmpty(), resources.access.historyScope.toString(),

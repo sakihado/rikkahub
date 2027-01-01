@@ -24,7 +24,9 @@ internal class CollaborationShell(
 
 internal interface ShellReceipt {
     fun exited(notice: UIMessagePart.Notice?) {}
-    fun consumed(reader: LocalInvocation?) {}
+    /** The manager already authenticated the conversation and exact task handle. The
+     * reading call may be in a later reply, unlike registration which is reply-bound. */
+    fun consumed() {}
     fun lost() {}
     data object Ignore : ShellReceipt
 }
@@ -36,7 +38,8 @@ internal class ShellDependency(val task: String, val reply: Uuid, val call: Uuid
     var notice: UIMessagePart.Notice? = null
     var lost = false
     var consumed = false
-    var scheduled = false
+    var wakeId: Uuid? = null
+    val scheduled get() = wakeId != null
 
     fun inputPart(): UIMessagePart.Notice {
         val event = checkNotNull(notice)

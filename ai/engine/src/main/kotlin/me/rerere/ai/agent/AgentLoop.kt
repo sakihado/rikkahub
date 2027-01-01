@@ -172,8 +172,7 @@ internal class AgentLoop(
             committedPartCount = 0,
         )
         var received = false
-        var outputLimit = false
-        suspend fun send(retry: RetryPolicy): Pair<UIMessage, ExecutionSource> {
+        suspend fun send(retry: RetryPolicy): Triple<UIMessage, ExecutionSource, ToolTermination> {
             // Both projections use the original executor table, even if a hook supplies other tools.
             val params = if (step.params.tools === request.tools) step.params else step.params.copy(tools = request.tools)
             val outbound = step.copy(messages = step.messages.withoutToolMirrors(), params = params)
@@ -187,10 +186,9 @@ internal class AgentLoop(
             // retry, before finishStep can save media or the step can acquire local calls.
             val termination = request.providerSetting.requestProtocol().toolTermination(reason)
             checkToolTermination(output, base, reason, termination)
-            outputLimit = termination == ToolTermination.TRUNCATED
-            return output to source
+            return Triple(output, source, termination)
         }
-        val (generated, source) = try {
+        val (generated, source, termination) = try {
             send(request.retry)
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
@@ -262,7 +260,7 @@ internal class AgentLoop(
             stopReason = if (fresh.any { it.needsLocalHandling() }) AssistantStopReason.RUNNING else AssistantStopReason.COMPLETED,
         )
         if (selected == null) checkpoint(accepted) else {
-            selected.accept(accepted, step.messages, outputLimit)
+            selected.accept(accepted, step.messages, termination)
             message = checkNotNull(execution).display()
         }
     }

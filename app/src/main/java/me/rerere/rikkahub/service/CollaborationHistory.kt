@@ -25,8 +25,7 @@ internal fun Conversation.accepted(order: InputOrigin.Assignment): Boolean {
     val index = messageNodes.indexOfFirst { it.selectedId == order.reply }
     val reply = messageNodes.getOrNull(index)?.selectedCandidate ?: return false
     if (reply.questionRemoved || reply.questionId in contextState.excludedMessages ||
-        reply.settlement?.reason != AssistantStopReason.COMPLETED || reply.finalResponse()?.outputLimit == true ||
-        branchKey(index) != order.branch) return false
+        reply.resultReason() != AssistantStopReason.COMPLETED || branchKey(index) != order.branch) return false
     val call = reply.calls[order.call] ?: return false
     return call.declaration.name == ASSIGN_SESSION && call.declaration.executionScope == order.grantId.toString() &&
         call.responseId !in contextState.excludedMessages && call.dispatch?.executionId == order.execution &&
@@ -42,6 +41,18 @@ private fun HistoryCandidate.finalResponse(): ModelResponse? {
     val response = originals.lastOrNull { it is ModelResponse } as? ModelResponse ?: return null
     if (originals.none { it is ModelStep && it.id == response.stepId && it.executionId == run.id }) return null
     return response.takeUnless { it.blocks.any { block -> block is ResponseBlock.Call } }
+}
+
+/** A readable local answer and a completed agent loop are not evidence of protocol success.
+ * Apply the same interpretation to an issuer, a worker and a result reloaded for delivery. */
+private fun HistoryCandidate.resultReason(response: ModelResponse? = finalResponse()): AssistantStopReason? {
+    val settled = settlement?.reason
+    return when {
+        settled != AssistantStopReason.COMPLETED -> settled
+        response?.outputRejected == true -> AssistantStopReason.ERROR
+        response?.outputLimit == true -> AssistantStopReason.TRUNCATED
+        else -> settled
+    }
 }
 
 internal fun Conversation.terminalSource(opening: Uuid, outcome: TurnOutcome): ReportSource? {
@@ -62,8 +73,7 @@ internal fun Conversation.terminalSource(opening: Uuid, outcome: TurnOutcome): R
     }
     if (end.reason != expected) return null
     val response = if (expected == AssistantStopReason.COMPLETED) last.finalResponse() else null
-    val reason = if (response?.outputLimit == true) AssistantStopReason.TRUNCATED else expected
-    return ReportSource(opening, last.id, run.id, response?.id, reason)
+    return ReportSource(opening, last.id, run.id, response?.id, checkNotNull(last.resultReason(response)))
 }
 
 internal fun Conversation.includes(result: ReportSource): Boolean {
@@ -75,9 +85,7 @@ internal fun Conversation.includes(result: ReportSource): Boolean {
     val reply = messageNodes.getOrNull(index + 1)?.selectedCandidate ?: return false
     val run = reply.execution ?: return false
     val response = reply.finalResponse()
-    val reason = if (reply.settlement?.reason == AssistantStopReason.COMPLETED && response?.outputLimit == true) {
-        AssistantStopReason.TRUNCATED
-    } else reply.settlement?.reason
+    val reason = reply.resultReason(response)
     return reply.id == result.reply && !reply.questionRemoved && reply.questionId == result.opening &&
         run.id == result.execution && !run.diagnostic && run.conversationId == id && run.branchKey == branchKey(index + 1) &&
         reason == result.reason && (result.response == null || result.response == response?.id)

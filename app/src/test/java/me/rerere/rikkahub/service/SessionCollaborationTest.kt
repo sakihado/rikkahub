@@ -1,13 +1,10 @@
 package me.rerere.rikkahub.service
 
+import java.io.File
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineScope
-import me.rerere.ai.agent.LocalInvocation
-import me.rerere.rikkahub.data.model.fork
-import me.rerere.rikkahub.data.model.editMessage
-import me.rerere.rikkahub.data.model.selectBranch
-import me.rerere.rikkahub.data.model.ModelResponse
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -24,6 +21,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.UserOrigin
@@ -43,6 +41,7 @@ import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.personalInput
 import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.data.ai.localResources
+import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.ai.tools.local.buildDebugReadTool
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -55,12 +54,17 @@ import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.ModelAttempt
+import me.rerere.rikkahub.data.model.ModelResponse
 import me.rerere.rikkahub.data.model.PendingSupplement
 import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.addCandidate
+import me.rerere.rikkahub.data.model.editMessage
+import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.replyNode
+import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.selectedCandidate
 import me.rerere.rikkahub.data.repository.HistoryDatabase
 import me.rerere.rikkahub.utils.JsonInstant
@@ -76,9 +80,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.uuid.Uuid
 
 /** Production factory, step preparation, model adapters, execution slots and SQLite. Replace
  * Android services and intercept all HTTP in memory, including handoff and OCR requests. */
@@ -111,6 +112,9 @@ class SessionCollaborationTest {
     private var afterFence: suspend (Conversation) -> Unit = {}
     private var usage = ""
     private var shell = false
+    private val imageHosts = mutableListOf<String>()
+    private var beforeRead: () -> Unit = {}
+    private var secondReceipt: ShellReceipt? = null
     private lateinit var receipt: ShellReceipt
     private var onLaunch: (ShellReceipt) -> Unit = {}
     private var onComplete: suspend (Uuid) -> Unit = {}
@@ -127,6 +131,7 @@ class SessionCollaborationTest {
         val client = clients.newBuilder().addInterceptor { chain ->
             val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
             val json = JsonInstant.parseToJsonElement(body).jsonObject
+            if (json["model"]?.jsonPrimitive?.content == ocr.modelId) imageHosts += chain.request().url.host
             val names = json["tools"]?.jsonArray.orEmpty().map {
                 it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
             }
@@ -165,13 +170,16 @@ class SessionCollaborationTest {
                 resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
                 live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
             ) = listOfNotNull(
-                if (shell) Tool("workspace_shell", "start a background command") {
-                    receipt = checkNotNull(CollaborationShell.claim("build-1"))
-                    onLaunch(receipt)
-                    text("build-1")
+                if (shell) Tool("workspace_shell", "start a background command") { args ->
+                    val task = if (args.jsonObject["second"] != null) "build-2" else "build-1"
+                    val launched = checkNotNull(CollaborationShell.claim(task))
+                    if (task == "build-2") secondReceipt = launched else receipt = launched
+                    onLaunch(launched)
+                    text(task)
                 } else null,
                 if (shell) Tool("workspace_shell_output", "read the exit") {
-                    receipt.consumed(currentCoroutineContext()[LocalInvocation])
+                    beforeRead()
+                    receipt.consumed()
                     text("build-1 failed")
                 } else null,
                 Tool("write", "local effect", needsApproval = { true }) { effects++; text("ok") },
@@ -241,9 +249,9 @@ class SessionCollaborationTest {
 
     private suspend fun run(
         session: ConversationSession, claim: ReplyClaim? = null, confirmed: Conversation? = null,
-        guard: PendingTurnStart? = null,
-    ) = engine.runTurn(session, Uuid.random().toString(), claim = claim, confirmed = confirmed) { chat ->
-        val access = chat.turnAccess(claim = claim)
+        guard: PendingTurnStart? = null, regenerate: Uuid? = null,
+    ) = engine.runTurn(session, Uuid.random().toString(), claim = claim, confirmed = confirmed, regenerateNodeId = regenerate) { chat ->
+        val access = chat.turnAccess(regenerate = regenerate, claim = claim)
         val factory = factory(session)
         val turn = factory.createContext(settings.chatInputs(chat), chat,
             live = { settings.liveTurn(session.chat, checkNotNull(chat.config)) }, allowDelegation = access.canDirect, pendingStart = guard)
@@ -347,7 +355,7 @@ class SessionCollaborationTest {
         }
     }
 
-    private suspend fun withImage(revoke: Boolean, betweenImages: Boolean = false) {
+    private suspend fun withImage(revoke: Boolean, betweenImages: Boolean = false, rerouted: Boolean = false) {
         val image = File.createTempFile("work-order", ".png")
         val second = File.createTempFile("second-page", ".png")
         try {
@@ -362,12 +370,13 @@ class SessionCollaborationTest {
             assertEquals(TurnOutcome.Completed, send())
             assertEquals(LocalResult.Outcome.SUCCESS, a.chat.answer.calls.values.single().result?.outcome)
             val sent = requests[b.id].orEmpty()
-            if (revoke) {
-                assertEquals(if (betweenImages) 1 else 0, sent.size)
+            if (revoke || rerouted) {
+                assertEquals("OCR hosts: $imageHosts", if (betweenImages) 1 else 0, sent.size)
                 assertTrue(receiverOutcomes.single() is TurnOutcome.Failed)
             } else {
                 assertEquals(3, sent.size)
                 assertTrue(sent.take(2).all { "\"reader\"" in it })
+                assertEquals(2, imageHosts.size)
                 assertTrue("image_file_ocr" in sent.last())
             }
         } finally {
@@ -620,7 +629,7 @@ class SessionCollaborationTest {
         val grant = allow()
         afterFence = { saved ->
             if (saved.id == b.id && saved.replyNode?.selectedCandidate?.originals?.any {
-                    it is me.rerere.rikkahub.data.model.ModelAttempt
+                    it is ModelAttempt
                 } == true) collaboration.revoke(a.id, grant)
         }
         assertEquals(TurnOutcome.Completed, send())
@@ -997,7 +1006,7 @@ class SessionCollaborationTest {
         var fenced = false
         afterFence = { saved ->
             if (saved.id == b.id && saved.turnAccess().origin == InputOrigin.Runtime &&
-                saved.replyNode?.selectedCandidate?.originals?.lastOrNull() is me.rerere.rikkahub.data.model.ModelAttempt) {
+                saved.replyNode?.selectedCandidate?.originals?.lastOrNull() is ModelAttempt) {
                 fenced = true
                 collaboration.revoke(a.id, grant)
             }
@@ -1294,5 +1303,254 @@ class SessionCollaborationTest {
         assertTrue(a.chat.reports.isEmpty())
         assertEquals(2, requests.getValue(a.id).size)
         assertTrue(collaboration.issues(a.id).isNotEmpty())
+    }
+
+    // Independent review of 75101125: go through the production adapters, slot and SQL
+    // barriers. The only shell substitute is the manager's per-command receipt.
+    @Test fun `approved image destination cannot move to another OCR endpoint after acceptance`() = fixture {
+        val chat = provider.copy(models = listOf(model, other))
+        val reader = ProviderSetting.OpenAI(apiKey = "test-ocr", baseUrl = "https://first.invalid/v1", models = listOf(ocr))
+        settings = settings.copy(providers = listOf(chat, reader))
+        beforeStart = {
+            // Same model, provider id and chat route; only the OCR endpoint changed.
+            settings = settings.copy(providers = listOf(chat, reader.copy(baseUrl = "https://second.invalid/v1")))
+        }
+        withImage(revoke = false, rerouted = true)
+        assertEquals(emptyList<String>(), imageHosts)
+    }
+
+    @Test fun `OCR endpoint change invalidates proposal before confirmation`() = fixture {
+        val chat = provider.copy(models = listOf(model, other))
+        val reader = ProviderSetting.OpenAI(apiKey = "test-ocr", baseUrl = "https://first.invalid/v1", models = listOf(ocr))
+        settings = settings.copy(providers = listOf(chat, reader))
+        val proposed = collaboration.prepare(a.id, mapOf("B" to b.id), "image review", 1)
+        settings = settings.copy(providers = listOf(chat, reader.copy(baseUrl = "https://second.invalid/v1")))
+        assertTrue(runCatching { collaboration.confirm(proposed) }.isFailure)
+        assertTrue(requests.isEmpty())
+    }
+
+    private suspend fun regenerateWorker(end: Boolean) {
+        allow()
+        send(); drain()
+        val order = b.chat.order
+        val previous = b.chat.answer.id
+        if (end) collaboration.end(order)
+        val atDispatch = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        afterFence = { saved ->
+            if (saved.id == b.id && saved.answer.originals.lastOrNull() is ModelAttempt) {
+                atDispatch.complete(Unit)
+                release.await()
+            }
+        }
+        assertTrue(ConversationTurnCoordinator.startRegenerate(
+            session = b, messageId = previous, expectedScope = checkNotNull(b.chat.regenerateScope(previous)),
+            launchJob = { block -> scope.launch(start = CoroutineStart.LAZY) { block() } },
+            runTurn = { session, node, confirmed -> run(session, confirmed = confirmed, regenerate = checkNotNull(node)) },
+        ))
+        val successor = checkNotNull(b.getJob())
+        atDispatch.await()
+        val token = collaboration.stopTarget(order)
+        // SQL publication is non-cancellable. Submit the stop, allow commit to return,
+        // then join it; never wait on stopConfirmed from inside the held barrier.
+        val stop = scope.async(start = CoroutineStart.UNDISPATCHED) { token?.let { collaboration.stopConfirmed(it) } ?: false }
+        release.complete(Unit)
+        val stopped = stop.await()
+        successor.join(); drain()
+        assertFalse("old order stopped manual regeneration: $stopped, paused=${b.inbox.state.value.paused}", stopped)
+        assertNull(token)
+        assertFalse(b.inbox.state.value.paused)
+        assertTrue(previous != b.chat.answer.id)
+        assertEquals(2, requests.getValue(b.id).size)
+        assertEquals(1, a.chat.reports.size)
+    }
+
+    @Test fun `ended assignment cannot acquire a stop token from manual regeneration`() = fixture {
+        regenerateWorker(end = true)
+    }
+
+    @Test fun `delivered assignment cannot acquire a stop token from manual regeneration`() = fixture {
+        regenerateWorker(end = false)
+    }
+
+    private suspend fun readFromReport(exitBeforeRead: Boolean) {
+        allow(3, 2)
+        shell = true
+        script = { id, step -> when {
+            id != a.id -> null
+            step == 1 -> listOf("workspace_shell" to "{}", ASSIGN_SESSION to
+                """{"target":"B","task":"check","deliverable":"findings"}""")
+            step == 3 -> listOf("workspace_shell_output" to "{}", "workspace_shell" to """{"second":true}""")
+            else -> null
+        } }
+        beforeRead = { if (exitBeforeRead) receipt.exited(exited) }
+        send(); drain()
+        // Exit callback may run after readOutput already observed a finished command.
+        receipt.exited(exited); drain()
+        val sent = requests.getValue(a.id)
+        assertEquals("HTTP after cross-reply consumption, origins=${a.chat.messageNodes.map { it.selectedCandidate?.inputOrigin?.javaClass?.simpleName }}", 4, sent.size)
+        assertTrue("build-1 failed" in sent.last())
+        assertTrue(sent.none { "CI-EXIT-1" in it })
+        assertEquals(1, a.chat.reports.size)
+        // The second wake is still usable, not silently charged for the consumed task.
+        val another = checkNotNull(secondReceipt)
+        another.exited(exited.copy(text = "distinct exit")); drain()
+        assertEquals(5, sent.size)
+        assertTrue("distinct exit" in sent.last())
+        assertTrue(collaboration.issues(a.id).isEmpty())
+    }
+
+    @Test fun `different director reply consumes an already queued task before it can wake`() = fixture {
+        readFromReport(exitBeforeRead = true)
+    }
+
+    @Test fun `different director reply consumes a task before exit callback publication`() = fixture {
+        readFromReport(exitBeforeRead = false)
+    }
+
+    private suspend fun closeDuringDelivery(attempt: Boolean) {
+        allow(3, 3)
+        orders = listOf("B", "C")
+        beforeStart = { a.inbox.pause() }
+        send(); drain()
+        assertTrue(a.chat.reports.isEmpty())
+        val both = setOf(b.chat.order, c.chat.order)
+        var closed: InputOrigin.Assignment? = null
+        afterFence = { saved ->
+            if (saved.id == a.id && saved.reports.size == 1 && closed == null &&
+                (if (attempt) saved.replyNode?.selectedCandidate?.originals?.lastOrNull() is ModelAttempt
+                 else saved.messageNodes.last().selectedId == saved.reports.single().id)) {
+                closed = (saved.reports.single().origin as InputOrigin.Report).assignment
+                collaboration.end(checkNotNull(closed))
+            }
+        }
+        a.inbox.resume()
+        checkNotNull(collaboration.dispatch(a)).join(); drain()
+        val ended = checkNotNull(closed)
+        val delivered = a.chat.reports.map { (it.origin as InputOrigin.Report).assignment }
+        assertEquals("director paused=${a.inbox.state.value.paused}, reports=${delivered.size}, issues=${collaboration.issues(a.id).values}",
+            3, requests.getValue(a.id).size)
+        assertFalse(a.inbox.state.value.paused)
+        assertEquals(listOf(ended, (both - ended).single()), delivered)
+        assertTrue(ASSIGN_SESSION in menus.getValue(a.id).last())
+        assertEquals(2, db.reopen(a.id).reports.size)
+    }
+
+    @Test fun `closing one committed report before its first attempt leaves sibling delivery intact`() = fixture {
+        closeDuringDelivery(attempt = true)
+    }
+
+    @Test fun `closing one report during successful input commit leaves sibling delivery intact`() = fixture {
+        closeDuringDelivery(attempt = false)
+    }
+
+    @Test fun `explicit content filter is not a completed worker answer even with visible text`() = fixture {
+        allow()
+        finishReason = { if (it == b.id) "content_filter" else "stop" }
+        content = { id, _ -> if (id == b.id) "filtered-sensitive" else "ok" }
+        send(); drain()
+        val report = a.chat.reports.single()
+        val returned = (report.origin as InputOrigin.Report).result!!
+        assertEquals("${report.parts}", AssistantStopReason.ERROR, returned.reason)
+        assertTrue(requests.getValue(a.id).none { "filtered-sensitive" in it })
+        assertEquals(1, requests.getValue(b.id).size)
+        assertEquals(report, db.reopen(a.id).reports.single())
+    }
+
+    @Test fun `approval continuation binds its new worker slot but not the old stop receipt`() = fixture {
+        allow()
+        needsApproval = true
+        var original: WorkStop? = null
+        var resumed: WorkStop? = null
+        beforeResponse = { id -> if (id == b.id) {
+            val current = collaboration.stopTarget(b.chat.order)
+            if (requests.getValue(id).size == 1) original = current else resumed = current
+        } }
+        send(); drain()
+        val firstSlot = checkNotNull(original)
+        assertNull(collaboration.stopTarget(b.chat.order))
+        val (first, second) = b.chat.pendingToolCalls
+        assertTrue(engine.resolveToolApproval(b, first.approvalId, ToolApprovalState.Approved) { error("too early") })
+        val resume = scope.async(start = CoroutineStart.LAZY) {
+            engine.resolveToolApproval(b, second.approvalId, ToolApprovalState.Approved) { run(b, it) }
+        }
+        afterFence = { saved ->
+            if (saved.id == b.id && saved.replyNode?.selectedCandidate?.originals?.lastOrNull() is ModelAttempt) {
+                assertFalse(collaboration.stopConfirmed(firstSlot))
+                assertFalse(b.inbox.state.value.paused)
+            }
+        }
+        b.setJob(resume)
+        assertTrue(resume.await()); drain()
+        assertTrue(firstSlot.execution != checkNotNull(resumed).execution)
+        assertEquals(2, effects)
+        assertEquals(2, requests.getValue(b.id).size)
+        assertEquals(1, a.chat.reports.size)
+        assertNull(collaboration.stopTarget(b.chat.order))
+    }
+
+    @Test fun `reading one task from a queued batch preserves the unconsumed sibling`() = fixture {
+        allow(2, 2)
+        shell = true
+        script = { id, step -> when {
+            id != a.id -> null
+            step == 1 -> listOf(ASSIGN_SESSION to """{"target":"B","task":"review","deliverable":"result"}""",
+                "workspace_shell" to "{}", "workspace_shell" to """{"second":true}""")
+            step == 3 -> listOf("workspace_shell_output" to "{}")
+            else -> null
+        } }
+        // A waits in the same slot until B's report is ready. Both exits are known before
+        // A settles, so the director's two notices form one batch behind that report.
+        val blockWorker = CompletableDeferred<Unit>()
+        beforeStart = { blockWorker.await() }
+        onLaunch = { it.exited(if (it === secondReceipt) exited.copy(text = "independent result") else exited) }
+        var held = false
+        afterFence = { chat ->
+            if (!held && chat.id == a.id && chat.replyNode?.selectedCandidate?.originals?.lastOrNull() is ModelResponse &&
+                requests[a.id]?.size == 2) {
+                held = true
+                blockWorker.complete(Unit)
+                checkNotNull(b.getJob()).join()
+            }
+        }
+        send(); drain()
+        assertTrue(held)
+        val sent = requests.getValue(a.id)
+        assertEquals(5, sent.size)
+        assertTrue("independent result" in sent.last())
+        assertTrue(sent.none { "CI-EXIT-1" in it })
+        assertTrue(collaboration.issues(a.id).isEmpty())
+        assertEquals(1, a.chat.reports.size)
+    }
+
+    @Test fun `rejected director cannot be woken by accepted work or a late exit`() = fixture {
+        allow(2, 3)
+        shell = true
+        script = { id, step -> if (id == a.id && step == 1) listOf(
+            ASSIGN_SESSION to """{"target":"B","task":"review","deliverable":"result"}""",
+            "workspace_shell" to "{}") else null }
+        finishReason = { if (it == a.id) "content_filter" else "stop" }
+        send(); drain()
+        receipt.exited(exited); drain()
+        assertEquals(1, requests.getValue(b.id).size)
+        assertEquals(2, requests.getValue(a.id).size)
+        assertTrue(a.chat.reports.isEmpty())
+        assertFalse(a.chat.accepted(b.chat.order))
+        assertTrue(db.reopen(a.id).answer.originals.filterIsInstance<ModelResponse>().last().outputRejected)
+    }
+
+    @Test fun `worker rejection after a required background wait is terminal evidence not a wait`() = fixture {
+        allow(2, 2)
+        waitForBuild()
+        finishReason = { if (it == b.id) "incomplete:content_filter" else "stop" }
+        send(); drain()
+        assertEquals(1, a.chat.reports.size)
+        receipt.exited(exited); drain()
+        assertEquals(3, requests.getValue(a.id).size)
+        assertEquals(3, requests.getValue(b.id).size)
+        val report = (a.chat.reports.single().origin as InputOrigin.Report).result!!
+        assertEquals(AssistantStopReason.ERROR, report.reason)
+        assertTrue(requests.getValue(a.id).none { "worker progress" in it || "CI-EXIT-1" in it })
+        assertTrue(db.reopen(b.id).includes(report))
     }
 }
