@@ -31,6 +31,22 @@ import java.io.IOException
 import kotlin.uuid.Uuid
 
 class ConversationReferenceCleanupTest {
+    @Test fun `backup keeps files between snapshot and last copy and releases even on failure`() = runTest {
+        val copies = me.rerere.rikkahub.data.files.AttachmentCopies()
+        var deleted = false
+        suspend fun cleanup() = copies.reclaim { deleted = true; true }
+        val failure = runCatching {
+            copies.copying {
+                assertFalse(cleanup())
+                assertFalse(deleted)
+                error("copy failed")
+            }
+        }
+        assertEquals("copy failed", failure.exceptionOrNull()?.message)
+        assertTrue(cleanup())
+        assertTrue(deleted)
+    }
+
     @get:Rule
     val temporary = TemporaryFolder()
 
@@ -80,10 +96,10 @@ class ConversationReferenceCleanupTest {
                 return settings.referencedLocalFileUrls()
             }
 
-            override suspend fun hasDatabaseFileReference(url: String): Boolean {
+            override suspend fun databaseFileReferences(urls: Set<String>) = urls.filterTo(mutableSetOf()) { url ->
                 if (failFileDbLookup) throw IOException("sqlite file lookup failed")
                 val encoded = "\"$url\""
-                return storedConversations.values.any { url in it.attachmentUrls() } ||
+                storedConversations.values.any { url in it.attachmentUrls() } ||
                     extraRawNodeBlobs.values.flatten().any { it.contains(encoded) }
             }
 
@@ -160,47 +176,28 @@ class ConversationReferenceCleanupTest {
             failMainWrite: () -> Throwable? = { null },
             crashAfterMainCommit: () -> Boolean = { false },
         ): ConversationStore = object : ConversationStore {
-            override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
+            override suspend fun read(id: Uuid) = storedConversations[id]
+            override suspend fun saveConfiguration(current: Conversation) { storedConversations[current.id] = current }
 
             override suspend fun hasPendingMaintenance(conversationId: Uuid): Boolean =
                 conversationId.toString() in pendingIndexes || cleanupStore.hasPendingFor(conversationId)
 
-            override suspend fun beforeWrite(
-                conversationId: Uuid,
-                removed: RemovedConversationReferences,
-                reason: ConversationWriteReason,
-            ): Any? = cleanupStore.stageBeforeCommit(conversationId, removed)
-
-            override suspend fun endWrite(stageToken: Any?) {
-                cleanupStore.releaseCommitStage(stageToken as? Long)
-            }
-
-            override suspend fun write(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Conversation {
-                failMainWrite()?.let { throw it }
-                storedConversations[current.id] = current
-                if (previous?.messageNodes != current.messageNodes) {
-                    pendingIndexes += current.id.toString()
+            override suspend fun write(request: ConversationWrite): Conversation {
+                val current = request.current
+                val token = cleanupStore.stageBeforeCommit(current.id, request.removed)
+                try {
+                    request.beforeCommit?.invoke()
+                    failMainWrite()?.let { throw it }
+                    storedConversations[current.id] = current
+                    if (request.previous?.messageNodes != current.messageNodes) pendingIndexes += current.id.toString()
+                    if (crashAfterMainCommit()) throw SimulatedProcessCrash()
+                    return current
+                } finally {
+                    cleanupStore.releaseCommitStage(token)
                 }
-                if (crashAfterMainCommit()) throw SimulatedProcessCrash()
-                return current
             }
 
-            override suspend fun afterWrite(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Boolean = afterWrite(previous, current, diffRemovedReferences(previous, current), reason)
-
-            override suspend fun afterWrite(
-                previous: Conversation?,
-                current: Conversation,
-                removed: RemovedConversationReferences,
-                reason: ConversationWriteReason,
-            ): Boolean {
+            override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences): Boolean {
                 indexAttempts++
                 pendingIndexes -= current.id.toString()
                 cleanupRuns++
@@ -624,6 +621,30 @@ class ConversationReferenceCleanupTest {
         assertFalse(harness.archiveFile(reusedId, oldReusedArchive.archiveId).exists())
         assertTrue(harness.archiveFile(reusedId, newReusedArchive.archiveId).exists())
         assertFalse(PendingReferenceCleanupStore.hasPendingFile(harness.noBackupDir))
+    }
+
+    @Test fun `unwritable journal neither strands a SQL guard nor drops its next retry`() = runTest {
+        val harness = Harness(temporary.root)
+        val cleanup = harness.newCleanupStore()
+        val blocked = PendingReferenceCleanupStore.defaultFile(harness.noBackupDir).parentFile!!
+        blocked.writeText("not a directory")
+        val id = Uuid.random()
+        val (first, a) = harness.createUploadFile("a.png")
+        val (second, b) = harness.createUploadFile("b.png")
+        val edit = cleanup.stageBeforeCommit(id, RemovedConversationReferences(setOf(a)))
+        val deletion = cleanup.stageConversationDeletion(id, setOf(b), emptySet())
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertTrue(blocked.delete())
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertTrue(first.exists() && second.exists())
+        cleanup.releaseCommitStage(edit)
+        assertFalse(cleanup.reconcile(harness.environment()))
+        assertFalse(first.exists())
+        assertTrue(second.exists())
+        cleanup.releaseCommitStage(deletion)
+        assertTrue(cleanup.reconcile(harness.environment()))
+        assertFalse(second.exists())
+        assertFalse(harness.newCleanupStore().hasAnyPending())
     }
 
     @Test

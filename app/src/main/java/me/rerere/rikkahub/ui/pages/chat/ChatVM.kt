@@ -151,7 +151,7 @@ class ChatVM internal constructor(
                 chatDraftManager.ensureLoaded()
             }
             chatService.initializeConversation(_conversationId, assistantId, projectId)
-            if (conversationDeleted) return@launch
+            if (conversationDeleted || !chatService.canAttachDraft(_conversationId)) return@launch
 
 
             val decodedInitText = initText?.base64Decode()?.takeIf { it.isNotEmpty() }
@@ -175,7 +175,7 @@ class ChatVM internal constructor(
                 } else {
                     emptyList()
                 }
-                if (conversationDeleted) {
+                if (conversationDeleted || !chatService.canAttachDraft(_conversationId)) {
                     if (initParts.isNotEmpty()) {
                         filesManager.deleteChatFiles(initParts.localFileUrls().map { it.toUri() })
                     }
@@ -249,6 +249,7 @@ class ChatVM internal constructor(
 
     private fun onDraftDiscardedExternally() {
         viewModelScope.launch {
+            conversationDeleted = true
             inputState.clearInput()
         }
     }
@@ -561,10 +562,6 @@ class ChatVM internal constructor(
     }
 
     fun deleteConversation(conversation: Conversation): Job {
-        if (conversation.id == _conversationId) {
-            conversationDeleted = true
-            inputState.clearInput()
-        }
         return viewModelScope.launch {
             chatService.deleteConversation(conversation.id)
         }

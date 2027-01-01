@@ -214,8 +214,8 @@ class SessionCollaborationTest {
 
     private fun installRuntime() {
         val store = object : ConversationStore by db.store {
-            override suspend fun write(previous: Conversation?, current: Conversation, reason: ConversationWriteReason): Conversation {
-                val saved = db.store.write(previous, current, reason)
+            override suspend fun write(request: ConversationWrite): Conversation {
+                val saved = db.store.write(request)
                 afterFence(saved)
                 return saved
             }

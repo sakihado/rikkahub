@@ -6,7 +6,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
-import me.rerere.rikkahub.data.db.migrations.decodeNodeMessages
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.uuid.Uuid
@@ -41,7 +40,7 @@ internal suspend fun readLegacyNodes(
         if (page.isEmpty()) break
         page.forEach { entity ->
             val nodeId = Uuid.parseOrNull(entity.id)
-            val messages = decodeNodeMessages(entity)
+            val messages = legacyMessages(entity)
             if (nodeId == null || messages == null || entity.selectIndex !in messages.indices) {
                 onSkipped()
                 return@forEach
@@ -69,7 +68,7 @@ internal fun planLegacyWrites(
     current: Conversation,
     rewriteKnown: Boolean = false,
     encode: (List<UIMessage>) -> String = ::encodeNodeMessages,
-): ConversationNodeWrites {
+): LegacyWrites {
     require(previous == null || previous.id == current.id) { "Unrelated conversation baseline" }
     val oldNodes = previous?.messageNodes.orEmpty()
     val positions = HashMap<Uuid, Int>(oldNodes.size)
@@ -101,7 +100,7 @@ internal fun planLegacyWrites(
         )
         if (oldIndex == null) inserts.add(row) else updates.add(row)
     }
-    return ConversationNodeWrites(inserts, updates, positions.keys.toSet())
+    return LegacyWrites(inserts, updates, positions.keys.toSet())
 }
 
 private fun List<UIMessage>.sameStoredMessages(other: List<UIMessage>): Boolean {

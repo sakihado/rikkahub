@@ -192,6 +192,13 @@ class FastCheckTest(unittest.TestCase):
         self.assert_device_preflight(args)
         self.assertTrue(all(t.startswith(":app:") for t in args if t.startswith(":")))
 
+    def test_storage_schema_checks_migration_and_consumers(self):
+        self.write("core/storage/schemas/db/43.json")
+        self.assert_success(self.run_check("pre-push"))
+        args = self.gradle_args()
+        self.assertIn(":core:storage:testDebugUnitTest", args)
+        self.assert_device_preflight(args)
+
     def test_resource_only_and_packaged_markdown_are_not_docs(self):
         self.write("app/src/github/AndroidManifest.xml")
         self.write("app/src/main/assets/skill/SKILL.md")
@@ -255,7 +262,7 @@ class FastCheckTest(unittest.TestCase):
     def test_pre_push_uses_one_gradle_invocation_with_correct_app_filter_position(self):
         self.assert_success(self.run_check("pre-push", "--wide", FAST_CHECK_INCLUDE_WORKSPACE="1"))
         args = self.gradle_args()
-        for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":core:storage:testDebugUnitTest", ":ai:testDebugUnitTest", ":workspace:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assert_device_preflight(args)
@@ -265,7 +272,7 @@ class FastCheckTest(unittest.TestCase):
         self.assert_success(result)
         self.assertIn("业务验收选择", result.stdout)
         args = self.gradle_args()
-        for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
+        for task in [":core:model:test", ":ai:engine:test", ":core:runtime:test", ":core:storage:testDebugUnitTest", ":ai:testDebugUnitTest", ":app:compileGithubDebugKotlin",
                      ":app:processGithubDebugResources", ":app:testGithubDebugUnitTest"]:
             self.assertIn(task, args)
         self.assertNotIn(":workspace:testDebugUnitTest", args)

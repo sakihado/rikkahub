@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.db.entity.isSsh
 import android.content.Context
 import android.util.Log
 import kotlin.time.Clock

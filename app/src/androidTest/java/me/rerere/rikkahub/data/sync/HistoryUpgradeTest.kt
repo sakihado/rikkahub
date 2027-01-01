@@ -2,7 +2,6 @@ package me.rerere.rikkahub.data.sync
 
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
@@ -26,7 +25,6 @@ import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.model.*
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.OriginalHistory
 import me.rerere.rikkahub.service.CHAT_DRAFTS_FILE
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
@@ -87,9 +85,7 @@ class HistoryUpgradeTest {
         try {
             val repository = ConversationRepository(
                 room.conversationDao(), room.messageNodeDao(), room.favoriteDao(),
-                originals = OriginalHistory(database = { room.openHelper.writableDatabase }),
-                filesManager = null, messageFtsManager = MessageFtsManager(room), toolOutputStore = ToolOutputStore(context),
-                transactionRunner = { action -> room.withTransaction { action() } },
+                database = room, messageFtsManager = MessageFtsManager(room), toolOutputStore = ToolOutputStore(context),
             )
             return block(room, repository)
         } finally {

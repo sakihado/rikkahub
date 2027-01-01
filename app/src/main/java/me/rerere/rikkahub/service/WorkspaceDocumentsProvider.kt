@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.db.entity.capabilities
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal

@@ -74,7 +74,7 @@ class ConversationBaselineUpgradeTest {
     )
 
     private fun Connection.seed() {
-        val schema = File("schemas/me.rerere.rikkahub.data.db.AppDatabase/40.json").readText()
+        val schema = File("../core/storage/schemas/me.rerere.rikkahub.data.db.AppDatabase/40.json").readText()
         val entities = JsonInstant.parseToJsonElement(schema).jsonObject.getValue("database").jsonObject.getValue("entities").jsonArray
         for (name in listOf("ConversationEntity", "message_node")) {
             val sql = entities.single { it.jsonObject.getValue("tableName").jsonPrimitive.content == name }

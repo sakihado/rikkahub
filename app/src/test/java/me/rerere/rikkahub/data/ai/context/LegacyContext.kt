@@ -6,7 +6,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 
 /** Only pre-cutover comparisons interpret v36 unversioned ranges on aggregate messages. */
 internal fun readContext(raw: String, nodes: List<MessageNode>): ConversationContext {
-    val state = readContext(raw)
+    val state = storedContext(raw)
     if (nodes.firstOrNull()?.candidates != null) return state
     if (state.checkpoints.none { it.replaced == null } && state.trimmed.none { it.version == null }) return state
     val messages = nodes.flatMap { it.messages }.associateBy(UIMessage::id)

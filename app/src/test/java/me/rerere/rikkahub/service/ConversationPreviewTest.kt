@@ -16,7 +16,6 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withTranslation
-import me.rerere.rikkahub.data.repository.applyTo
 import me.rerere.rikkahub.data.repository.planLegacyWrites
 import me.rerere.rikkahub.web.dto.PreviewTarget
 import me.rerere.rikkahub.web.dto.toDto
@@ -50,13 +49,9 @@ class ConversationPreviewTest {
             }
         } as MessageNodeDAO
         val countingStore = object : ConversationStore by store {
-            override suspend fun write(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Conversation {
-                planLegacyWrites(previous, current).applyTo(dao, current.id.toString()) { error("Unexpected removal") }
-                return store.write(previous, current, reason)
+            override suspend fun write(request: ConversationWrite): Conversation {
+                planLegacyWrites(request.previous, request.current).applyTo(dao, request.current.id.toString()) { error("Unexpected removal") }
+                return store.write(request)
             }
         }
         val session = ConversationSession(source.id, Conversation.ofId(source.id), backgroundScope, countingStore, {})

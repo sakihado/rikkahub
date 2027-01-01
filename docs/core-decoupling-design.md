@@ -4,7 +4,7 @@
 
 ## 施工地图
 
-**[D05 整体验收](session-collaboration-design.md#d05-最小入口与整体收官)已通过。** 内核下一批为 K10（含 S0），下个审阅停点是 K13。施工和协作试用均须另行授权。
+**[D05 整体验收](session-collaboration-design.md#d05-最小入口与整体收官)已通过。** K10（含 S0）至 K13 已施工，**停在 P3，待独立审阅**。先核对下述 P3 验收及同一候选的各组结果，不把提交或 CI 当成验收。K14 和协作试用均须另行授权。
 
 | 阶段 | 施工顺序 | 审阅停点 |
 | --- | --- | --- |
@@ -43,14 +43,14 @@ D05 整体验收并另获 K10 授权后，先核对归属和状态转换，再�
 ### 提交与恢复
 
 1. **状态转换**：对照 `ConversationSession` 的原件追加、队列入史、`writeContext` 与按列保存。`committed` 是内存最新值，预览只展示，主事务成功才确认相应写入。收拢确认、回滚与并发合并，不要求统一发布时点，也不让各调用方重复维护字段清单。
-2. **读写契约**：沿 `DatabaseConversationStore.loadConversation` 和 `flush/checkpoint` → `ConversationRepository.commitConversation` 检查。Runtime 基于最新状态决定配置补齐、恢复和确认基线；存储负责读写、写前保护、主事务和提交后维护。不重套模板、不恢复聚合写入，索引或清理不阻塞工具继续。
+2. **读写契约**：沿 `ConversationSession.loadStored` → `ConversationStore.read` 和 `flush/checkpoint` → `ConversationRepository.commitConversation` 检查。Runtime 基于最新状态决定配置补齐、恢复和确认基线；存储负责读写、写前保护、主事务和提交后维护。不重套模板、不恢复聚合写入，索引或清理不阻塞工具继续。
 3. **使用已确认的结果**：`SessionContext.onDurableStep` 直接区分已确认的模型响应与本地结果，不从气泡或 `stepCount` 猜。`session_state` 只在匹配已落盘的本地结果后提交笔记，「下次带上」只由采纳的模型步骤消费。交接预占不算采纳摘要，切分支使旧预览失效。
 
 **验收**：挂起一次写入，期间改另一个字段，分别让前次写入成功和失败。新修改不能被旧确认吞掉或被回滚覆盖；对照内存、重开结果和下一次保存。主事务失败不发布未确认的维护结果，下一工具零派发；派生维护失败不重放已提交步骤。复验 [K07.1](#k071-普通排队输入的可靠保存与恢复) 交接。用 `OriginalTurnTest` 等走当前 v2 路径，`ConversationCheckpointPersistenceTest`、`ConversationIndexRecoveryTest` 中仅跑旧驱动的样本只作对照。
 
 ## K11 理顺分叉、删除与资源回收
 
-从 `DatabaseConversationStore.sessionLookup` 反查：会话协调分叉选源、停止与草稿归属，存储执行复制、读写和清理。只提供清理所需的引用或忙碌事实，不让存储持有 `SessionManager` 或经回调遍历可写会话。
+从 `ChatService` 与 `DatabaseConversationStore` 的装配反查（已撤下 `sessionLookup`）：会话协调分叉选源、停止与草稿归属，存储执行复制、读写和清理。只提供清理所需的引用或忙碌事实，不让存储持有 `SessionManager` 或经回调遍历可写会话。
 
 - **分叉**：在原件已发布到内存、尚可能回滚时发起复制，再让源写入失败。不能把未确认的结果写入新会话。选取有效的已确认前缀或拒绝过期操作，不静默换候选。分叉不转移待发工作或授权。
 - **永久删除**：沿页面、`ChatService`、`ChatDraftManager` 追到事务。保持归档状态复核、与恢复互斥及必要的停任务顺序；删除失败不能因入口提前清空而丢掉原草稿和附件，成功后迟到回调不能复建。仅归档不停止任务或撤销队列。
@@ -70,6 +70,8 @@ D05 整体验收并另获 K10 授权后，先核对归属和状态转换，再�
 
 - **设置**：完整设置可留在 App，外层将单一设置来源接入 [K06B](#k06b-让实际执行脱离原预设与完整-settings)。核对 `SettingsBindings` 与 `PendingRestore`，保留 `settings` 单实例、`providers` 等键、旧配置与引用校验、草稿和备份恢复顺序。`upload`、`conversation_tool_archives`、`chat_drafts` 寻址及备份协议不变。区分供应商列表未存和主动清空，不补回已删除的渠道；旧记录缺 `keepRecentAgentSteps` 取 8，显式 0 仍自适应。
 - **[S0](#s0-工作归属核对) 与[回读](mechanisms/context.md#回读原始证据)**：用 `OriginalHistoryTest` 核对逆序结果和同文候选，旧调用、结果和笔记不串入新回答。同一回答两次相似调用只整理一个，重开和分叉后按坐标、版本和配对回读，不重跑工具。排除交接证据后，旧引用不可读、相关交接与副本不再发送，独立阶段不受影响。
+
+**P3 复核入口**：`ConversationSession` 确认 `ConversationWrite` 的实写快照，`mergeAfterWrite` 处理等待期间的修改；`SessionContext` 消费原件回执。配置规则在 `completeConfiguration`，App 仅提供对应旧预设的投影。`DatabaseConversationStore` 只接收只读引用事实；分叉从已确认前缀复制，备份与分叉在 `AttachmentCopies` 内完成，清理遇忙保留原有待清记录。Room 唯一 schema 目录为 `core/storage/schemas`，冻结到 43；文件 SQLite 的接线在 Storage 测试夹具，跨会话和正式组装仍由 App 回归。
 
 **P3 验收**：换设置来源仍能驱动同一决策，无需完整 App 设置。旧样本修改、重开后保留候选、来源和供应商，不依赖原模板；沿真实字段核对存储不重复会话合并规则。看 `SettingsRecoveryTest`、`ConversationNodeWritesTest`、`PendingRestoreTest`。复核[附件路径限制](mechanisms/conversation.md#消息历史与旧库恢复)，不改写原件。实机只在获准且已完成 H05 切换的环境正常覆盖安装，查旧会话、附件/归档与供应商；未切换的日用库仍按 H05 处理。
 

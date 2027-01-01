@@ -14,7 +14,6 @@ import me.rerere.rikkahub.data.ai.context.ResearchStage
 import me.rerere.rikkahub.data.ai.context.committed
 import me.rerere.rikkahub.data.ai.context.locate
 import me.rerere.rikkahub.data.ai.context.resolve
-import me.rerere.rikkahub.data.ai.context.answerOrInput
 import me.rerere.rikkahub.data.ai.contextMaterials
 import me.rerere.rikkahub.data.ai.replayParams
 import me.rerere.rikkahub.data.ai.localTarget
@@ -107,7 +106,6 @@ internal class SessionContext(
         diagnosticTrace(kind, count)
     }
     private var pending = emptySet<RetainOnce>()
-    private var previousSteps = 0
     private class PendingInput(val scope: SampleScope, val baseline: RequestBudget, val budget: RequestBudget, val time: Long)
     private var input: PendingInput? = null
     private val preparedBudget get() = input?.budget
@@ -257,8 +255,6 @@ internal class SessionContext(
             live.units(once.source.messageId).any { it.temporary &&
                 (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
         }
-        previousSteps = messages.lastOrNull { it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
-            ?.takeIf { it.answerOrInput == messages.lastOrNull()?.answerOrInput }?.stepCount ?: 0
         val scope = sampleScope()
         // A recompiled retry is still the same logical step. Keep its original no-change baseline.
         val baseline = input?.baseline?.takeIf { rejected != null } ?: prepared.baseline
@@ -286,23 +282,29 @@ internal class SessionContext(
     }
 
     /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
-    suspend fun onDurableStep(message: UIMessage) {
-        val compaction = turn.scope.compaction
-        if (compaction.awaitingResult) compaction.committed(message, session.replyHistory(message.answerOrInput))
-        val stateTool = turn.scope.sessionState
-        if (stateTool.awaitingResult) {
-            val history = session.replyHistory(message.answerOrInput)
-            val change = stateTool.committed(message, history) ?: error("Session change lost its execution scope")
-            session.commitContext(history, history.state.copy(work = history.state.work + change),
-                reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = { turn.scope.research?.committed(change) })
+    suspend fun onDurableStep(message: DurableStep) {
+        when (message) {
+            is DurableStep.Result -> {
+                val compaction = turn.scope.compaction
+                val stateTool = turn.scope.sessionState
+                if (!compaction.awaits(message.callId) && !stateTool.awaits(message.callId)) return
+                val history = session.replyHistory(message.replyId)
+                if (compaction.awaits(message.callId)) compaction.committed(history.committedReply, history)
+                if (stateTool.awaits(message.callId)) {
+                    val change = stateTool.committed(history.committedReply, history)
+                        ?: error("Session change lost its execution scope")
+                    session.commitContext(history, history.state.copy(work = history.state.work + change),
+                        reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = { turn.scope.research?.committed(change) })
+                }
+                return
+            }
+            is DurableStep.Response -> Unit
         }
         val step = input ?: return
-        if ((message.stepCount ?: 0) <= previousSteps) return
-        previousSteps = message.stepCount ?: 0
         // A provider-internal continuation reports its actual last request, not the compiled prefix.
         val bound = message.windowKey != null
         session.inputObservation = step.budget.observation(message.lastUsage.takeIf { bound })
-        session.mainInputs.complete(step.scope, message.originalSite?.stepId, step.budget,
+        session.mainInputs.complete(step.scope, message.stepId, step.budget,
             checkNotNull(step.budget.comparison), message.lastUsage, bound, step.time)?.let { sample ->
             turn.scope.research?.record { ResearchEvent.Sample(message.id, sample.report, sample.reported, sample.cacheRead) }
         }
@@ -310,7 +312,7 @@ internal class SessionContext(
         preparedScope = null
         message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
         if (pending.isEmpty()) return
-        val history = session.replyHistory(message.answerOrInput)
+        val history = session.replyHistory(message.replyId)
         val next = history.afterAnswerStep(pending)
         if (next != history.state) session.commitContext(history, next, reason = ConversationWriteReason.CHECKPOINT)
         pending = emptySet()

@@ -142,32 +142,16 @@ private fun Settings.initialConfig(
     return config.applyDefaults(preset, this, switch = true, search = modelSearch(config))
 }
 
-/** Compatibility only. Old roles could specify a fixed model; never infer a first send from history. */
-fun Conversation.bindConfig(settings: Settings): Conversation {
-    val old = config
-    if (old?.bindingProblem != null || (old?.defaults != null && old.role != null)) return this
-    val preset = settings.assistants.singleOrNull { it.id == assistantId }
-        ?: return copy(
-            dataScopeId = null,
-            config = (old ?: ConversationConfig()).copy(bindingProblem = BindingProblem.MISSING_PRESET),
-        )
-    val legacyModel = preset.chatModelId ?: settings.chatModelId
-    val base = when {
-        old == null -> settings.initialConfig(preset, legacyModel)
-        old.defaults != null -> old
-        else -> old.copy(
-            defaultSearchService = old.defaultSearchService ?: settings.searchServices.getOrNull(settings.searchServiceSelected)?.id,
-            defaults = preset.defaults().copy(web = old.enableWebSearch), chatModelId = old.chatModelId ?: legacyModel,
-            workspaceHostAccess = false, androidShell = false,
-        )
-    }
-    val prompt = base.overrides.systemPrompt ?: preset.allowConversationSystemPrompt.takeIf { !customSystemPrompt.isNullOrBlank() }
-    return copy(
-        config = base.copy(
-            role = base.role ?: preset.conversationRole(),
-            overrides = base.overrides.copy(systemPrompt = prompt),
-        ),
-        modeInjectionIds = if (old == null) modeInjectionIds.ifEmpty { preset.modeInjectionIds } else modeInjectionIds,
-        lorebookIds = if (old == null) lorebookIds.ifEmpty { preset.lorebookIds } else lorebookIds,
+/** One adapter for startup, ordinary loads and fork. No decisions based on the current preset. */
+internal fun Settings.legacyPreset(id: Uuid): LegacyPreset? {
+    val preset = assistants.singleOrNull { it.id == id } ?: return null
+    return LegacyPreset(
+        initial = initialConfig(preset, preset.chatModelId ?: chatModelId),
+        defaults = preset.defaults(),
+        allowSystemPrompt = preset.allowConversationSystemPrompt,
+        modeInjectionIds = preset.modeInjectionIds,
+        lorebookIds = preset.lorebookIds,
     )
 }
+
+fun Conversation.bindConfig(settings: Settings) = completeConfiguration(settings::legacyPreset)

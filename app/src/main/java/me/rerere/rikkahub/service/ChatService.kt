@@ -1,5 +1,12 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.localFileUrls
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.data.model.newConversation
+import me.rerere.rikkahub.data.ai.dataAccess
+import me.rerere.rikkahub.data.files.AttachmentCopies
+import kotlinx.coroutines.NonCancellable
+import androidx.core.net.toUri
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.localResources
@@ -84,24 +91,34 @@ internal class ChatService(
     private val projectRepository: ProjectRepository,
     private val backgroundShellManager: BackgroundShellManager,
     // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; omit upstream ChatDraftStore.
-    chatDraftManager: ChatDraftManager,
+    private val chatDraftManager: ChatDraftManager,
     hostPrivilegeManager: HostPrivilegeManager? = null,
     private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
     private val workspaceRepository: WorkspaceRepository? = null,
+    private val copies: AttachmentCopies = AttachmentCopies(),
 ) : ChatControls {
 
     private val conversationStore: DatabaseConversationStore = DatabaseConversationStore(
         context = context,
         appScope = appScope,
-        settingsStore = settingsStore,
         conversationRepo = conversationRepo,
-        filesManager = filesManager,
-        chatDraftManager = chatDraftManager,
-        backgroundShellManager = backgroundShellManager,
-        shellApprovalStore = shellApprovalStore,
-        sessionLookup = { sessionManager },
+        copies = copies,
+        settingsUrls = settingsStore::attachmentReferences,
+        memoryUrls = ::liveAttachmentUrls,
+        archiveState = ::liveArchiveState,
+        deleteUpload = filesManager::deleteUploadedFile,
+        copyUpload = { url -> filesManager.createChatFilesByContents(listOf(url.toUri())).firstOrNull()?.toString() ?: url },
     )
+
+    private fun liveAttachmentUrls() = sessionManager.snapshot().flatMapTo(LinkedHashSet()) { it.liveAttachmentUrls() } +
+        chatDraftManager.allReferencedLocalFileUrls()
+
+    private fun liveArchiveState(id: Uuid, flushing: Uuid?): LiveArchiveState {
+        val session = sessionManager.get(id)
+        return LiveArchiveState(id != flushing && session?.isGenerating == true,
+            session?.committed?.value?.toolArchiveIds().orEmpty())
+    }
 
     internal suspend fun reconcilePendingReferenceCleanups(
         scopeConversationId: Uuid? = null,
@@ -111,6 +128,10 @@ internal class ChatService(
     private val sessionManager: ConversationSessionManager = ConversationSessionManager(
         scope = appScope,
         store = conversationStore,
+        configuration = ConversationConfigurationSource {
+            val snapshot = settingsStore.awaitLoaded()
+            return@ConversationConfigurationSource { it.bindConfig(snapshot) }
+        },
         createInitialConversation = { id ->
             Conversation.ofId(id, assistantId = settingsStore.settingsFlow.value.getCurrentAssistant().id)
         },
@@ -246,6 +267,30 @@ internal class ChatService(
     }
 
     init {
+        chatDraftManager.setOrphanAttachmentHandler(conversationStore::cleanupUnreferencedAttachmentUrls)
+        appScope.launch(Dispatchers.IO) {
+            try {
+                chatDraftManager.migrateLegacy { id, preset ->
+                    sessionManager.withSession(id) { session ->
+                        session.initialize(
+                            create = {
+                                // A deleted preset remains an unresolved reference. Never adopt the current one.
+                                Conversation.ofId(id, preset).bindConfig(settingsStore.awaitLoaded())
+                            },
+                        )
+                        val chat = session.committed.value
+                        if (chat.assistantId != preset || chat.messageNodes.isNotEmpty()) return@withSession false
+                        session.retainDraft()
+                        true
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ChatDraft", "Legacy draft not imported; original retained", e)
+            }
+        }
+        settingsStore.onAttachmentsRemoved = conversationStore::cleanupUnreferencedAttachmentUrls
         conversationStore.startStartupMaintenance()
         appScope.launch {
             backgroundShellManager.noticeEvents.collect { event ->
@@ -464,6 +509,8 @@ internal class ChatService(
     override fun observeRunningIds() = sessionManager.observeRunningIds()
 
     /** Take a session reference before the page releases its own. Never recreate a deleted draft. */
+    override fun canAttachDraft(id: Uuid) = sessionManager.get(id)?.deleted == false
+
     override fun retainDraft(id: Uuid) {
         val session = sessionManager.get(id)?.takeIf { it.isInitialized && !it.existsInDatabase } ?: return
         val incarnation = session.incarnation
@@ -522,12 +569,11 @@ internal class ChatService(
     ) {
         val conversationId = session.id
         session.initialize(
-            load = { conversationStore.loadConversation(conversationId) },
             create = {
                 if (!createIfMissing) throw ConversationRejected.Missing("Conversation not found")
                 // Only an actual creation consumes defaults. Reopening history and SSE are read-only.
                 val project = projectId?.let { projectRepository.getById(it) }
-                val draft = conversationStore.newConversation(conversationId, newConversationAssistantId, project)
+                val draft = settingsStore.awaitLoaded().newConversation(conversationId, newConversationAssistantId, project)
                 if (newConversationAssistantId == draft.assistantId &&
                     settingsStore.settingsFlow.value.assistantId != draft.assistantId
                 ) {
@@ -608,13 +654,16 @@ internal class ChatService(
             }
             is ConversationAction.Select -> selectMessageNode(id, action.nodeId, action.index, action.version)
             is ConversationAction.Fork -> return ActionResult(
-                fork = conversationStore.forkConversationAtMessage(
-                    conversationId = id,
-                    messageId = action.messageId,
-                    withLoadedSession = { convId, block -> withLoadedSession(convId, block = block) },
-                    onForked = postTurnCoordinator::onConversationForked,
-                    expectedPrefix = action.expectedPrefix,
-                ),
+                fork = withLoadedSession(id, createIfMissing = false) { session ->
+                    copies.copying {
+                        val source = session.forkSource(action.messageId, action.expectedPrefix)
+                        val settings = settingsStore.awaitLoaded()
+                        conversationStore.insertFork(source) { titles, copyFile ->
+                            source.fork(action.messageId, titles, settings.dataAccess(source), action.expectedPrefix, copyFile)
+                                ?.bindConfig(settings) ?: throw ConversationRejected.Missing("Message not found")
+                        }
+                    }
+                }.also { postTurnCoordinator.onConversationForked(it) },
             )
             is ConversationAction.SetTitle -> metadataController.updateTitle(id, action.title)
             is ConversationAction.SetArchived -> archiveMutex.withLock {
@@ -722,7 +771,7 @@ internal class ChatService(
     }
 
     private fun cleanupQueuedAttachments(previous: QueuedMessage) =
-        conversationStore.cleanupQueuedAttachments(previous)
+        conversationStore.cleanupUnreferencedAttachmentUrls(previous.parts.localFileUrls())
 
     override suspend fun releaseUploadedAttachmentUrl(url: String): Boolean =
         conversationStore.releaseUnreferencedAttachmentUrl(url)
@@ -881,14 +930,24 @@ internal class ChatService(
         metadataController.deleteFolder(folderId)
 
     override suspend fun deleteConversation(conversationId: Uuid) {
-        try {
-            conversationStore.deleteConversation(conversationId) {
-                collaboration.forget(it)
-                crossSessionCoordinator.revokeConversation(it)
+        collaboration.forget(conversationId)
+        crossSessionCoordinator.revokeConversation(conversationId)
+        val session = sessionManager.getOrCreate(conversationId)
+        val replacement = settingsStore.awaitLoaded().newConversation(conversationId, null, null)
+        session.inbox.pause()
+        withContext(NonCancellable) {
+            session.replace(replacement, existsInDatabase = false) { previous ->
+                conversationStore.deleteRecord(conversationId, previous, session.liveAttachmentUrls())
             }
-        } finally {
-            // The store can be interrupted after the main deletion but before auxiliary cleanup.
+            // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Revoke the draft owner only after SQL
+            // succeeds. A failed deletion leaves its original input and attachments available.
+            val discarded = chatDraftManager.discard(DraftKey.Conversation(conversationId))
+            conversationStore.cleanupUnreferencedAttachmentUrls(discarded)
+            sessionManager.removeIfIdle(session)
             diagnostics.contextJournal.clear(conversationId)
+            shellApprovalStore?.clearConversation(conversationId.toString())
+            appScope.launch { backgroundShellManager.killConversation(conversationId) }
+            runCatching { conversationStore.reconcilePendingReferenceCleanups(conversationId) }
         }
     }
 

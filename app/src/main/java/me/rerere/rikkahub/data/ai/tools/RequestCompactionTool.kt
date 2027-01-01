@@ -39,6 +39,7 @@ internal class RequestCompactionTool {
 
     private var pending: Pending? = null
     val awaitingResult get() = pending?.let { it.confirmed == null } == true
+    fun awaits(id: Uuid?) = pending?.let { it.confirmed == null && it.call.matches(id) } == true
 
     fun definition(binding: String, current: () -> Pair<ContextHistory, Uuid?>) = Tool(
         name = REQUEST_COMPACTION,

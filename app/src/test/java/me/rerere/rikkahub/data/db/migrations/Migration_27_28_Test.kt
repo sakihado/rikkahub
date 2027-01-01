@@ -8,7 +8,7 @@ import org.junit.Test
 class Migration_27_28_Test {
     @Test
     fun `legacy memories become one profile line each`() {
-        val profile = legacyMemoriesToProfile(
+        val profile = migratedProfile(
             listOf("User prefers brief replies", "  ", "Name is Lin\nLives in Shenzhen")
         )!!
 
@@ -30,7 +30,7 @@ class Migration_27_28_Test {
 
     @Test
     fun `nothing is created when there are no usable memories`() {
-        assertNull(legacyMemoriesToProfile(emptyList()))
-        assertNull(legacyMemoriesToProfile(listOf("", "\n")))
+        assertNull(migratedProfile(emptyList()))
+        assertNull(migratedProfile(listOf("", "\n")))
     }
 }

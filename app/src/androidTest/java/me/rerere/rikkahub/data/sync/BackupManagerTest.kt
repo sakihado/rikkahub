@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.sync
 
 import android.content.Context
+import me.rerere.rikkahub.data.files.AttachmentCopies
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -55,6 +56,44 @@ class BackupManagerTest {
     @After fun tearDown() {
         liveDatabase.close()
         directory.deleteRecursively()
+    }
+
+    @Test fun snapshotProtectsAttachmentsUntilTheLastCopy() = runBlocking {
+        val copies = AttachmentCopies()
+        val upload = File(context.filesDir, "upload/owned").apply { parentFile!!.mkdirs(); writeText("contents") }
+        liveDatabase.openHelper.writableDatabase.execSQL("INSERT INTO backup_probe VALUES ('upload/owned')")
+        var checked = false
+        val storage = object : ContextWrapper(context) {
+            // The first filesDir access is the draft immediately following the DB snapshot.
+            override fun getFilesDir(): File {
+                if (!checked) {
+                    checked = true
+                    assertFalse(runBlocking { copies.reclaim { upload.delete() } })
+                }
+                return context.filesDir
+            }
+        }
+        val backup = BackupManager(storage, liveDatabase, GlobalContext.get().get<SettingsStore>(), JsonInstant, copies = copies)
+        val archive = backup.createBackup(includeDatabase = true, includeFiles = true)
+        assertTrue(checked)
+        assertTrue(copies.reclaim { upload.delete() })
+        ZipFile(archive).use { zip ->
+            assertTrue(zip.getEntry(DatabaseBackup.ARCHIVE_DATABASE) != null)
+            assertEquals("contents", zip.getInputStream(zip.getEntry("upload/owned")).bufferedReader().use { it.readText() })
+        }
+    }
+
+    @Test fun corruptLiveCopyIsNeverRecreated() {
+        val broken = File(directory, "corrupt.db")
+        val original = ByteArray(4096) { 42 }
+        broken.writeBytes(original)
+        val room = AppDatabaseFactory.create(context, broken.absolutePath)
+        try {
+            assertTrue(runCatching { room.openHelper.writableDatabase }.isFailure)
+            assertTrue(original.contentEquals(broken.readBytes()))
+        } finally {
+            room.close()
+        }
     }
 
     @Test fun settingsOnlyRestoreCannotDropAnAssistantReferencedByTheLiveDatabase() = runBlocking {

@@ -195,8 +195,10 @@ val appModule = module {
         )
     }
 
+    single { me.rerere.rikkahub.data.files.AttachmentCopies() }
     single {
         ChatService(
+            copies = get(),
             favorites = get(),
             context = get(),
             appScope = get(),

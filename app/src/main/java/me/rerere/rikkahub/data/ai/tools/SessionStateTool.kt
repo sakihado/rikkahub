@@ -99,6 +99,8 @@ internal class SessionCall(
         }
     }
 
+    fun matches(id: Uuid?) = invocation?.callId == id
+
     fun confirmed(message: UIMessage, live: ContextHistory, receipt: List<UIMessagePart>): Boolean {
         val call = reply.parts[index] as UIMessagePart.Tool
         val current = live.committedReply
@@ -124,6 +126,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
 
     private var pending: Pending? = null
     val awaitingResult get() = pending != null
+    fun awaits(id: Uuid?) = pending?.call?.matches(id) == true
 
     fun definition(
         binding: String,
@@ -188,7 +191,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
         },
     )
 
-    /** Called after each successful checkpoint, including those that do not increment stepCount. */
+    /** Confirm only the staged invocation whose own result crossed the write barrier. */
     fun committed(message: UIMessage, history: ContextHistory): WorkChange? {
         val before = pending ?: return null
         pending = null

@@ -27,6 +27,7 @@ class ConversationSessionManager(
     // 会话没有页面引用也不在生成，被回收了
     private val onSessionRemoved: (Uuid) -> Unit = {},
     private val onHistoryChange: (Conversation, Conversation?) -> Unit = { _, _ -> },
+    private val configuration: ConversationConfigurationSource = ConversationConfigurationSource { { it } },
 ) {
     private val lock = Any()
     private val sessions = MutableStateFlow<Map<Uuid, ConversationSession>>(emptyMap())
@@ -51,6 +52,7 @@ class ConversationSessionManager(
             initial = createInitialConversation(conversationId),
             scope = scope,
             store = store,
+            configuration = configuration,
             onIdle = { removeIfIdle(session) },
             onHistoryChange = onHistoryChange,
             onGenerationFinished = { id, cause ->

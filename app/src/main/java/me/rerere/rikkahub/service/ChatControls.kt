@@ -24,6 +24,7 @@ internal interface ChatControls : ConversationFacade {
     fun clearAllErrors()
 
     suspend fun historyEstimate(id: Uuid): me.rerere.ai.util.RequestSizeEstimate
+    fun canAttachDraft(id: Uuid): Boolean
     fun retainDraft(id: Uuid)
     suspend fun toggleNodeFavorite(conversationId: Uuid, nodeId: Uuid)
     fun getLiveSupplementStepFlow(conversationId: Uuid): StateFlow<LiveSupplementStep?>

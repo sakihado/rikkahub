@@ -27,7 +27,10 @@ class ArchitectureBoundaryTest {
         val service = File("src/main/java/me/rerere/rikkahub/service")
         for (name in listOf("ChatService", "ConversationAction", "DebugRead", "ConversationStream",
             "PublicOptions", "ConversationTurnCoordinator", "DatabaseConversationStore")) {
-            val code = service.resolve("$name.kt").readText()
+            val directory = if (name == "DatabaseConversationStore") {
+                File("../core/storage/src/main/java/me/rerere/rikkahub/service")
+            } else service
+            val code = directory.resolve("$name.kt").readText()
             assertTrue("$name depends on the HTTP adapter", "me.rerere.rikkahub.web." !in code && "io.ktor.server." !in code)
         }
     }
@@ -35,17 +38,17 @@ class ArchitectureBoundaryTest {
     @Test
     fun `released Room schemas are append only`() {
         // Freeze the published prefix, not the directory: a new migration may add a new version.
-        val directory = File("schemas/me.rerere.rikkahub.data.db.AppDatabase")
+        val directory = File("../core/storage/schemas/me.rerere.rikkahub.data.db.AppDatabase")
         val digest = MessageDigest.getInstance("SHA-256")
-        for (version in 1..39) {
+        for (version in 1..43) {
             val schema = directory.resolve("$version.json")
             assertTrue("Missing $schema", schema.isFile)
             digest.update(schema.readBytes())
             digest.update(0.toByte())
         }
         assertEquals(
-            "Room 1..39 changed. Restore the released JSON and add a migration instead.",
-            "b1f5cd65b597bf775da5bf7b247394c684b36650a088294392683aed4788b6ed",
+            "Room 1..43 changed. Restore the released JSON and add a migration instead.",
+            "46def321e93ab827e833cff1fd6e6a7566402331adc32e15d1bbbb7a88c4a74f",
             HexFormat.of().formatHex(digest.digest()),
         )
     }

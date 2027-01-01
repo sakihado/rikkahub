@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.db.entity.capabilities
+import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection

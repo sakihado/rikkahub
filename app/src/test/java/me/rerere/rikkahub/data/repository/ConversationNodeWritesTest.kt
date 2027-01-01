@@ -143,7 +143,7 @@ class ConversationNodeWritesTest {
         session.initialize(load = { before })
         val finished = session.finishGeneration()
         assertEquals(before.messageNodes, finished.messageNodes)
-        assertEquals(0, planNodeWrites(before, finished).updates.size)
+        assertEquals(0, nodeUpdateCount(before, finished))
     }
 
     @Test

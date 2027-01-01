@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai.completion
 
+import me.rerere.rikkahub.data.db.entity.capabilities
 import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.CancellationException
 import me.rerere.hugeicons.HugeIcons

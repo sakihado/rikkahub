@@ -115,6 +115,7 @@ class CollaborationServiceTest {
     private lateinit var parent: Job
     private lateinit var residents: Set<Job>
     private lateinit var store: SettingsStore
+    private lateinit var drafts: ChatDraftManager
     private lateinit var service: ChatService
     private lateinit var db: HistoryDatabase
     private val port get() = service.collaboration
@@ -284,11 +285,12 @@ class CollaborationServiceTest {
                     ) }
                     val transport = transport()
                     val usage = UsageRecorder(usageDao, scope)
+                    drafts = ChatDraftManager(dir.resolve("drafts"), scope)
                     service = ChatService(app, scope, AppEventBus(), store, db.repo,
                         ChatRequestFactory(transport, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,
-                        ChatDraftManager(dir.resolve("drafts"), scope), diagnostics = ChatDiagnostics(scope) { dir })
+                        drafts, diagnostics = ChatDiagnostics(scope) { dir })
                     for ((index, id) in listOf(a, b, c).withIndex()) {
                         val chat = store.awaitLoaded().newConversation(id, roles[index].id, null, models[index].id)
                         db.repo.insertConversation(chat)
@@ -350,6 +352,31 @@ class CollaborationServiceTest {
     @Test fun `G06 DSH SEPARATE_REQUEST`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.SEPARATE_REQUEST)
 
     /** Same two inputs through Android and Web. The model can only use what arrives on the wire. */
+    @Test fun `failed permanent deletion preserves the owner and successful retry rejects late draft callbacks`() = fixture {
+        service.addConversationReference(a)
+        try {
+            service.initialize(a, null, null)
+            val key = DraftKey.Conversation(a)
+            val owner = Uuid.random()
+            var discarded = 0
+            val draft = ChatDraft("still here")
+            drafts.bindOwner(key, owner, draft, { draft }) { discarded++ }
+            db.sql("CREATE TRIGGER refuse BEFORE DELETE ON ConversationEntity BEGIN SELECT RAISE(ABORT,'busy'); END")
+            assertTrue(runCatching { service.deleteConversation(a) }.isFailure)
+            assertTrue(db.repo.existsConversationById(a))
+            assertEquals(draft.text, drafts.getDraft(key)?.text)
+            assertEquals(0, discarded)
+            db.sql("DROP TRIGGER refuse")
+            service.deleteConversation(a)
+            assertEquals(1, discarded)
+            drafts.detach(key, owner, draft)
+            service.retainDraft(a)
+            assertFalse(service.canAttachDraft(a))
+            assertEquals(null, drafts.getDraft(key))
+            assertFalse(db.repo.existsConversationById(a))
+        } finally { service.removeConversationReference(a) }
+    }
+
     private fun tasks(profile: ClientCompatProfile, policy: GoogleToolPolicy) = fixture(policy = policy, profile = profile) {
         val exclusive = policy == GoogleToolPolicy.MANUAL_EXCLUSIVE
         val separate = policy == GoogleToolPolicy.SEPARATE_REQUEST

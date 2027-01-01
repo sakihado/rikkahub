@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.originalRows
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.regenerateScope
@@ -197,7 +198,7 @@ internal class ConversationTurnCoordinator(
                     synchronized(session) {
                         if (session.submittingMessage?.id == queued.id) session.submittingMessage = null
                     }
-                    conversationStore.cleanupQueuedAttachments(queued)
+                    conversationStore.cleanupUnreferencedAttachmentUrls(queued.parts.localFileUrls())
                     return@launchGenerationJob
                 }
                 // Refuse an incompatible opening before consuming the durable row (including ACP).
@@ -292,7 +293,6 @@ internal class ConversationTurnCoordinator(
             try {
                 // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
                 session.initialize(
-                    load = { conversationStore.loadConversation(conversationId) },
                     create = { throw ConversationRejected.Missing("Conversation not found") },
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知

@@ -142,14 +142,12 @@ class ConversationCheckpointPersistenceTest {
             SqliteFolderHarness(dir, dir.resolve("writer.db")).use { h ->
                 val entered = CompletableDeferred<Unit>()
                 val release = CompletableDeferred<Unit>()
-                val delayed = object : ConversationStore by h.store {
-                    override suspend fun prepareWrite(): (Conversation) -> Conversation {
+                val session = ConversationSession(chat.id, chat, backgroundScope, h.store, {},
+                    configuration = ConversationConfigurationSource {
                         entered.complete(Unit)
                         release.await()
-                        return h.store.prepareWrite()
-                    }
-                }
-                val session = ConversationSession(chat.id, chat, backgroundScope, delayed, {})
+                        return@ConversationConfigurationSource { it }
+                    })
                 session.initialize(load = { null }, create = { chat })
                 val a = kotlinx.coroutines.Job()
                 session.setJob(a)
@@ -204,8 +202,7 @@ class ConversationCheckpointPersistenceTest {
                     }
 
                     override suspend fun afterWrite(
-                        previous: Conversation?, current: Conversation, removed: RemovedConversationReferences,
-                        reason: ConversationWriteReason,
+                        current: Conversation, removed: RemovedConversationReferences,
                     ): Boolean {
                         if (current.messageNodes.isNotEmpty()) error("index unavailable")
                         return true
@@ -238,7 +235,8 @@ class ConversationCheckpointPersistenceTest {
     private val store = FakeConversationStore(initial)
 
     private fun scenario(test: suspend ConversationSession.() -> Unit) = runTest {
-        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), this, store, {})
+        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), this, store, {},
+            configuration = ConversationConfigurationSource { store.prepare })
         session.initialize(load = { initial })
         session.test()
     }

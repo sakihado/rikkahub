@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import me.rerere.rikkahub.data.db.entity.capabilities
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler

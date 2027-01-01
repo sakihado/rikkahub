@@ -1,5 +1,17 @@
 package me.rerere.rikkahub.data.repository
 
+import me.rerere.rikkahub.data.ai.context.blockVersion
+import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
+import me.rerere.rikkahub.data.ai.history.historyRef
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.ConversationRole
+import me.rerere.rikkahub.data.model.LegacyPreset
+import me.rerere.rikkahub.data.model.PresetDefaults
+import me.rerere.rikkahub.data.model.TrimmedOutput
+import me.rerere.rikkahub.data.model.completeConfiguration
+import me.rerere.rikkahub.data.model.originalRows
+import me.rerere.rikkahub.data.model.fork
+import me.rerere.rikkahub.service.ConversationConfigurationSource
 import me.rerere.rikkahub.service.DiagnosticDispatch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -71,6 +83,31 @@ class OriginalHistoryTest {
 
     private fun isolated(test: suspend HistoryDatabase.() -> Unit) = runTest {
         HistoryDatabase().use { it.create(); it.test() }
+    }
+
+    @Test fun `a damaged original is neither an absent chat nor proof an upload or archive is unused`() = runTest {
+        HistoryDatabase().use { db ->
+            db.create()
+            val url = "file:///upload/source.png"
+            val input = question.copy(parts = listOf(UIMessagePart.Image(url)))
+            val damaged = db.repo.insertConversation(Conversation.ofId(Uuid.random())
+                .addCandidate(Uuid.random(), HistoryCandidate.input(input)))
+            db.repo.insertConversation(initial)
+            val where = "WHERE conversation_id = '${damaged.id}'"
+            db.sql("UPDATE history_original SET payload = '{}' $where")
+            assertEquals(initial.messageNodes, db.reopen(initial.id).messageNodes)
+            assertNull(db.repo.getConversationById(Uuid.random()))
+            val session = ConversationSession(damaged.id, Conversation.ofId(damaged.id), backgroundScope, db.store, {})
+            var created = false
+            val load = runCatching { session.initialize(create = { created = true; Conversation.ofId(damaged.id) }) }
+            assertTrue(load.exceptionOrNull() is IllegalStateException)
+            assertFalse(created || session.isInitialized)
+            session.flush()
+            assertTrue(runCatching { db.repo.hasFileReference(url) }.isFailure)
+            assertTrue(runCatching { db.repo.hasArchiveReference(damaged.id, "missing") }.isFailure)
+            assertFalse(db.repo.hasArchiveReference(initial.id, "missing"))
+            assertEquals(listOf(listOf("{}")), db.connection.rows("SELECT payload FROM history_original $where"))
+        }
     }
 
     @Test fun `identical runtime openings retain route constraints but no permissions after reopen`() = isolated {
@@ -300,6 +337,74 @@ class OriginalHistoryTest {
         assertFalse(read.items.any { it is LocalResult })
     }
 
+    @Test fun `legacy completion without App settings keeps the stored provider and never consults the deleted preset again`() = runTest {
+        HistoryDatabase().use { db ->
+            db.create()
+            val provider = Uuid.random()
+            val model = Uuid.random()
+            val old = ConversationConfig(chatModelId = model, initialProviderId = provider)
+            val row = db.repo.insertConversation(initial.copy(config = old))
+            val role = ConversationRole("Saved", "Private", null, null, null, true, false, 0)
+            val defaults = PresetDefaults(emptyList())
+            val source = LegacyPreset(ConversationConfig(chatModelId = Uuid.random(), role = role,
+                defaults = defaults, initialProviderId = Uuid.random()), defaults, false, emptySet(), emptySet())
+            var deleted = false
+            val replacement = ConversationConfigurationSource {
+                { current -> current.completeConfiguration { id ->
+                    check(!deleted && id == row.assistantId)
+                    source
+                } }
+            }
+            suspend fun load() = ConversationSession(row.id, Conversation.ofId(row.id), backgroundScope, db.store, {},
+                configuration = replacement).apply { initialize() }
+            val session = load()
+            deleted = true
+            session.update { it.copy(title = "edited") }
+            session.flush()
+            val stored = db.reopen(row.id)
+            val loaded = load().committed.value
+            assertEquals("edited", loaded.title)
+            assertEquals(stored.config, loaded.config)
+            assertEquals(role, loaded.config?.role)
+            assertEquals(model, loaded.config?.chatModelId)
+            assertEquals(provider, loaded.config?.initialProviderId)
+            assertEquals(row.messageNodes, loaded.messageNodes)
+        }
+    }
+
+    @Test fun `two investigations can address the same confirmed original after one of two reads is trimmed and forked`() = isolated {
+        val first = call("read")
+        val next = first.copy(id = Uuid.random())
+        val older = result(first, "shared page")
+        val newer = result(next, "updated page")
+        val step = ModelStep(run, source)
+        val response = ModelResponse(step.id, listOf(first, next))
+        val chat = reserved.append(step, response, newer, older)
+        val row = chat.answers.single().originalRows().single()
+        val mark = TrimmedOutput(row.id, row.getTools().first().toolCallId, 0, 11, row.blockVersion(0), manual = true)
+        val stored = repo.insertConversation(chat.copy(contextState = chat.contextState.copy(trimmed = setOf(mark))))
+        val shared = OriginalRef(stored.id, answer.id, older.id, older.version(), 0)
+        val a = row.historyRef(0)
+        val b = row.historyRef(1)
+        assertTrue(a != b)
+        val loaded = reopen(stored.id)
+        val fork = repo.insertFork(loaded.id, checkNotNull(loaded.fork(answer.id, emptySet()) { it }))
+        val copied = reopen(fork.id)
+        assertNull(copied.original(shared))
+        for (target in listOf(loaded, copied)) {
+            val ref = shared.copy(conversationId = target.id)
+            val receipt = target.original(ref) as LocalResult
+            assertEquals(first.id, receipt.callId)
+            assertEquals(older, target.answers.single().calls.getValue(first.id).result)
+            assertEquals(newer, target.answers.single().calls.getValue(next.id).result)
+            assertEquals(mark, target.contextState.trimmed.single())
+            assertNull(target.original(ref.copy(version = newer.version())))
+            val reader = ConversationHistoryReader(archives, target.id) { target.answers.single().originalRows() }
+            assertTrue(reader.read(a).content.contains("shared page"))
+            assertTrue(reader.read(b).content.contains("updated page"))
+        }
+    }
+
     @Test fun `a path and protocol ID reused on a later read never replace the first original`() = isolated {
         val first = ModelStep(run, source)
         val second = ModelStep(run, source)
@@ -490,7 +595,7 @@ class OriginalHistoryTest {
         val legacy = initial.copy(messageNodes = listOf(MessageNode.of(UIMessage.user("old"))))
         assertTrue(runCatching { repo.insertConversation(legacy) }.isFailure)
         assertNull(repo.getConversationById(legacy.id))
-        assertTrue(runCatching { planNodeWrites(null, legacy) }.isFailure)
+        assertTrue(runCatching { nodeUpdateCount(null, legacy) }.isFailure)
         val saved = repo.insertConversation(reserved)
         val changed = question.copy(parts = listOf(UIMessagePart.Text("replacement")))
         val first = saved.messageNodes.first().copy(candidates = listOf(HistoryCandidate.input(changed)))

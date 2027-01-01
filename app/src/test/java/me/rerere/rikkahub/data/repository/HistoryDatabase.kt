@@ -39,7 +39,7 @@ internal class HistoryDatabase : AutoCloseable {
         open()
         before?.let { sql(it) }
         harness.runInTransaction {
-            me.rerere.rikkahub.data.db.migrations.Migration_41_42 { it }.migrate(support)
+            migrateFrozenHistory(support)
             support.verifyHistory()
             harness.installSchema(43, only = "conversation_queue")
         }

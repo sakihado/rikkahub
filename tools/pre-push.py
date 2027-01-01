@@ -20,9 +20,11 @@ def scopes(path):
         return {'web'}
     if root in {'tools', '.github'}:
         return {'tools'}
-    if path.startswith(('app/src/androidTest/', 'app/src/mock/', 'app/schemas/',
+    if path.startswith(('app/src/androidTest/', 'app/src/mock/',
                         'app/src/test/resources/history-v1/')):
         return {'device'}
+    if path.startswith(('core/storage/src/', 'core/storage/schemas/')):
+        return {'storage', 'app', 'device'}
     if path.startswith('app/src/test/'):
         return {'unit-compile'}
     if path.startswith(('app/src/main/', 'app/src/github/')):

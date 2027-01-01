@@ -528,8 +528,8 @@ class SessionWorkTest {
     @Test fun `new chat working set is adaptive but old missing preference remains eight`() {
         val role = Assistant()
         val state = Settings(assistants = listOf(role)).newConversation(Uuid.random(), role.id, null).contextState
-        assertEquals(0, readContext(JsonInstant.encodeToString(state)).policy.keepRecentAgentSteps)
-        assertEquals(8, readContext("{}").policy.keepRecentAgentSteps)
+        assertEquals(0, storedContext(JsonInstant.encodeToString(state)).policy.keepRecentAgentSteps)
+        assertEquals(8, storedContext("{}").policy.keepRecentAgentSteps)
         val reads = (1..8).map { tool.copy(toolCallId = "read$it", stepIndex = it) }
         val huge = reads.last().copy(output = listOf(UIMessagePart.Text("large".repeat(30000))))
         val h = ContextHistory(listOf(question, old.copy(parts = reads.dropLast(1) + huge, committedPartCount = 8)), state)

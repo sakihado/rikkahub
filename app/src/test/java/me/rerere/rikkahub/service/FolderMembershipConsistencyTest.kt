@@ -21,16 +21,17 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.createSettingsDataStore
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.ConversationDayCount
-import me.rerere.rikkahub.data.db.dao.DELETE_FOLDER_QUERY
-import me.rerere.rikkahub.data.db.dao.DIRECTORY_QUERY
+import me.rerere.rikkahub.data.db.dao.TEST_DELETE_FOLDER_QUERY as DELETE_FOLDER_QUERY
+import me.rerere.rikkahub.data.db.dao.testFolderKey
+import me.rerere.rikkahub.data.db.dao.TEST_DIRECTORY_QUERY as DIRECTORY_QUERY
 import me.rerere.rikkahub.data.db.dao.DiagnosticCandidateRow
-import me.rerere.rikkahub.data.db.dao.FOLDER_EXISTS_QUERY
+import me.rerere.rikkahub.data.db.dao.TEST_FOLDER_EXISTS_QUERY as FOLDER_EXISTS_QUERY
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
-import me.rerere.rikkahub.data.db.dao.LIVE_FOLDER_ID_QUERY
+import me.rerere.rikkahub.data.db.dao.TEST_LIVE_FOLDER_ID_QUERY as LIVE_FOLDER_ID_QUERY
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.dao.ProjectDAO
-import me.rerere.rikkahub.data.db.dao.UNFILE_CONVERSATIONS_QUERY
-import me.rerere.rikkahub.data.db.dao.UPDATE_FOLDER_ID_QUERY
+import me.rerere.rikkahub.data.db.dao.TEST_UNFILE_CONVERSATIONS_QUERY as UNFILE_CONVERSATIONS_QUERY
+import me.rerere.rikkahub.data.db.dao.TEST_UPDATE_FOLDER_ID_QUERY as UPDATE_FOLDER_ID_QUERY
 import me.rerere.rikkahub.data.db.dao.AssistantConversationCount
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.FavoriteEntity
@@ -44,8 +45,8 @@ import me.rerere.rikkahub.data.model.Project
 import me.rerere.rikkahub.data.model.ProjectScope
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.LightConversationEntity
-import me.rerere.rikkahub.data.repository.OriginalHistory
+import me.rerere.rikkahub.data.db.entity.LightConversationEntity
+import me.rerere.rikkahub.data.repository.sqliteRepository
 import me.rerere.rikkahub.data.repository.sqliteBridge
 import me.rerere.rikkahub.data.ai.context.encodedOriginal
 import me.rerere.rikkahub.data.model.HistoryCandidate
@@ -87,7 +88,7 @@ class FolderMembershipConsistencyTest {
         }
 
         internal fun installSchema(version: Int, only: String? = null) {
-            val schema = File("schemas/me.rerere.rikkahub.data.db.AppDatabase/$version.json")
+            val schema = File("../core/storage/schemas/me.rerere.rikkahub.data.db.AppDatabase/$version.json")
             val db = JsonInstant.parseToJsonElement(schema.readText()).jsonObject.getValue("database").jsonObject
             connection.createStatement().use { statement ->
                 for (entity in db.getValue("entities").jsonArray) {
@@ -527,23 +528,23 @@ class FolderMembershipConsistencyTest {
         }
 
         val projectRepo = ProjectRepository(projectDao)
-        val conversationRepo = ConversationRepository(
+        val conversationRepo = sqliteRepository(
             conversationDAO = conversationDao,
             messageNodeDAO = messageNodeDao,
             favoriteDAO = favoriteDao,
-            originals = OriginalHistory({ sqliteBridge() }) {
+            database = { sqliteBridge() },
+            encode = {
                 encoded?.add(it.id)
                 it.encodedOriginal()
             },
-            filesManager = null,
-            messageFtsManager = null,
             toolOutputStore = toolOutputStore,
             transactionRunner = { block -> runInTransaction { block() } },
         )
 
         val store = object : ConversationStore {
 
-            override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
+            override suspend fun read(id: Uuid) = conversationRepo.getConversationById(id)
+            override suspend fun saveConfiguration(current: Conversation) = conversationRepo.updateConversationConfig(current)
 
             override suspend fun reconcileFolder(conversation: Conversation, existsInDatabase: Boolean): Uuid? =
                 if (existsInDatabase) {
@@ -557,20 +558,13 @@ class FolderMembershipConsistencyTest {
             override suspend fun changeQueue(id: Uuid, previous: QueuedInput?, next: QueuedInput?) =
                 conversationRepo.changeQueue(id, previous, next)
 
-            override suspend fun writeInput(previous: Conversation?, current: Conversation, input: QueuedInput) =
-                conversationRepo.commitConversation(previous, current, handoff = input).conversation
+            override suspend fun write(request: ConversationWrite): Conversation {
+                request.beforeCommit?.invoke()
+                return conversationRepo.commitConversation(request.previous, request.current,
+                    rewriteKnown = request.reason == ConversationWriteReason.RECOVERY, handoff = request.handoff).conversation
+            }
 
-            override suspend fun write(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Conversation = conversationRepo.commitConversation(previous, current).conversation
-
-            override suspend fun afterWrite(
-                previous: Conversation?,
-                current: Conversation,
-                reason: ConversationWriteReason,
-            ): Boolean = true
+            override suspend fun afterWrite(current: Conversation, removed: RemovedConversationReferences) = true
         }
 
         suspend fun directoryIds(filter: ConversationFilter): List<String> = runSql {
@@ -580,8 +574,8 @@ class FolderMembershipConsistencyTest {
                 .replace(":query", "?")
                 .replace(":sortByCreateTime", "?")
             connection.prepareStatement(sql).use { stmt ->
-                stmt.setString(1, filter.folderKey)
-                stmt.setString(2, filter.folderKey)
+                stmt.setString(1, filter.testFolderKey)
+                stmt.setString(2, filter.testFolderKey)
                 stmt.setString(3, filter.assistantId?.toString())
                 stmt.setString(4, filter.assistantId?.toString())
                 stmt.setString(5, "")
@@ -1005,14 +999,10 @@ class FolderMembershipConsistencyTest {
             val writeEntered = CompletableDeferred<Unit>()
             val resumeWrite = CompletableDeferred<Unit>()
             val gatedStore = object : ConversationStore by harness.store {
-                override suspend fun write(
-                    previous: Conversation?,
-                    current: Conversation,
-                    reason: ConversationWriteReason,
-                ): Conversation {
+                override suspend fun write(request: ConversationWrite): Conversation {
                     writeEntered.complete(Unit)
                     resumeWrite.await()
-                    return harness.store.write(previous, current, reason)
+                    return harness.store.write(request)
                 }
             }
             val sessionManager = ConversationSessionManager(
