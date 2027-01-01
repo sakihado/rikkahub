@@ -238,6 +238,9 @@ internal object ContextBaselineWorkloads {
             models = listOf(defaultModel(idSeed = 9002, modelId = "baseline-claude-model")),
         )
 
+    // Fixed schemas isolate the one new temporary message from changes to production tool descriptions.
+    const val LOOKUP_CUE_TOKENS = 49
+
     fun baselineTools(): List<Tool> = listOf(
         Tool("workspace_read_file", "Read lines from a workspace file.") { error("offline") },
         Tool("workspace_shell", "Run a shell command in the workspace.") { error("offline") },

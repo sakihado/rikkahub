@@ -63,8 +63,12 @@ internal data class ContextProjection(
     }
 }
 
-internal const val PROGRESS_HINT = "[Optional: if useful, save findings, ruled-out causes and open questions " +
-    "via session_state alongside the next independent calls. No reply needed.]"
+internal const val PROGRESS_HINT = "[Optional: session_state with other calls: update findings, ruled-out " +
+    "causes and open issues; activate needed refs or mark finished refs processed.]"
+
+internal const val HISTORY_HINT = "[Tool results shortened. For earlier evidence use " +
+    "conversation_history(action=\"read\", ref=...) with a Historical ref, not a rerun. " +
+    "Check current sources for current state.]"
 
 /** Append at the last change, not at every new question. Never insert inside a signed tool batch. */
 private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIMessage> {
@@ -132,10 +136,10 @@ private fun ContextHistory.withWorkSnapshot(compactionResult: String?): List<UIM
 }
 
 /** An optional compiler tail is not history, a tool prompt input, or part of a durable note. */
-internal fun StepRequest.withProgressHint(): StepRequest {
+internal fun StepRequest.withContextHint(text: String): StepRequest {
     val anchor = messages.last()
-    val note = anchor.requestNote("progress", PROGRESS_HINT).copy(parts = listOf(
-        UIMessagePart.Text(PROGRESS_HINT).verbatim().from(ProjectedText.PROGRESS_HINT),
+    val note = anchor.requestNote("progress", text).copy(parts = listOf(
+        UIMessagePart.Text(text).verbatim().from(ProjectedText.PROGRESS_HINT),
     ))
     val at = if (anchor.isPrefill()) messages.lastIndex else messages.size
     return copy(messages = messages.toMutableList().apply { add(at, note) })
