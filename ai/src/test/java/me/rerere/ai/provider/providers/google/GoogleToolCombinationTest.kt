@@ -15,6 +15,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.ServerToolMetadata
@@ -171,9 +172,10 @@ class GoogleToolCombinationTest {
             "buildCompletionRequestBody",
             List::class.java,
             TextGenerationParams::class.java,
+            ProviderSetting.Google::class.java,
         )
         method.isAccessible = true
-        return method.invoke(provider, messages, params) as JsonObject
+        return method.invoke(provider, messages, params, ProviderSetting.Google()) as JsonObject
     }
 
     private fun invokeBuildContents(messages: List<UIMessage>): JsonArray {

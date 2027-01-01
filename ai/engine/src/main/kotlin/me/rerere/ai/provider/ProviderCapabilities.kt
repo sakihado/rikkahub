@@ -48,7 +48,8 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
         val detail: String? = null,
     )
 
-    val protocol = provider?.requestProtocol()
+    val google = (provider as? ProviderSetting.Google)?.compatibility
+    val protocol = google?.protocol ?: provider?.requestProtocol()
     val declaredEfforts = model.reasoningCatalog?.takeIf {
         provider is ProviderSetting.Account && it.providerId == provider.id && it.modelId == model.modelId
     }?.efforts
@@ -57,13 +58,11 @@ class ProviderCapabilities private constructor(provider: ProviderSetting?, model
     val openAiHandoff = provider is ProviderSetting.OpenAI
     val thoughtPolicy = (provider as? ProviderSetting.Google)?.crossChannelThoughtPolicy
         ?: GoogleCrossChannelThoughtPolicy.PASSTHROUGH
-    val toolCompat = (provider as? ProviderSetting.Google)?.effectiveToolCompat ?: GoogleBuiltInToolCompatMode.STANDARD
-    private val interactions = protocol == ProviderProtocol.GOOGLE_INTERACTIONS
     val supportsBuiltInSearch = BuiltInTools.Search in protocol?.builtIns.orEmpty()
     val supportsFunctions = model.supportsFunctions
 
     fun allowsBuiltInTools(functionTools: Boolean) =
-        interactions || !functionTools || toolCompat != GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS
+        !functionTools || google?.allowsMixedTools != false
 
     fun allowedBuiltIns(tools: Set<BuiltInTools>, functionTools: Boolean): Set<BuiltInTools> = when {
         tools.isEmpty() || !allowsBuiltInTools(functionTools) -> emptySet()
@@ -119,26 +118,13 @@ fun ProviderSetting.requestProtocol(): ProviderProtocol = when (this) {
     is ProviderSetting.OpenAI -> if (codexCompatActive || useResponseApi) ProviderProtocol.OPENAI_RESPONSES
         else ProviderProtocol.OPENAI_CHAT_COMPLETIONS
     is ProviderSetting.ChatGPT, is ProviderSetting.Grok -> ProviderProtocol.OPENAI_RESPONSES
-    is ProviderSetting.Google -> if (useInteractionsApi && !gatewayActive &&
-        (!vertexAI || (useServiceAccount && location in VERTEX_INTERACTIONS_LOCATIONS))) ProviderProtocol.GOOGLE_INTERACTIONS
-        else ProviderProtocol.GOOGLE_GENERATE_CONTENT
+    is ProviderSetting.Google -> compatibility.protocol
     is ProviderSetting.Claude -> ProviderProtocol.CLAUDE_MESSAGES
 }
 
 fun ProviderSetting.usesResponsesApi(): Boolean = requestProtocol() == ProviderProtocol.OPENAI_RESPONSES
 
-// Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
-private val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")
-
 fun ProviderSetting.Google.usesInteractionsApi() = requestProtocol() == ProviderProtocol.GOOGLE_INTERACTIONS
 
 val ProviderSetting.OpenAI.requestPath: String
     get() = if (usesResponsesApi()) responsesPath else chatCompletionsPath
-
-val ProviderSetting.Google.gatewayActive: Boolean
-    get() = !vertexAI && (effectiveClientCompat != ClientCompatProfile.NONE || gatewayCompatibility)
-
-// Gemini generateContent: gateways without server-side invocation replay cannot mix native
-// and function declarations. Interactions and Vertex retain their own protocol rules.
-val ProviderSetting.Google.effectiveToolCompat: GoogleBuiltInToolCompatMode
-    get() = if (gatewayActive) GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS else builtInToolCompatMode

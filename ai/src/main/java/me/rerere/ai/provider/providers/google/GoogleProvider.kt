@@ -26,7 +26,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.GoogleBuiltInToolCompatMode
+import me.rerere.ai.provider.GoogleToolEncoding
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -38,7 +38,6 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.ThoughtReplayContext
-import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.googleUsage
 import me.rerere.ai.provider.runQuotaQuery
@@ -88,8 +87,8 @@ private const val TAG = "GoogleProvider"
 
 // https://ai.google.dev/api/generate-content — avoid mixed-tool and cached-context overrides.
 private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent", "cached_content")
-internal val ProviderSetting.Google?.googleReservedFields: Set<String>
-    get() = if (this?.gatewayActive == true) GATEWAY_FIELDS else emptySet()
+internal val ProviderSetting.Google.googleReservedFields: Set<String>
+    get() = if (compatibility.simulated) GATEWAY_FIELDS else emptySet()
 
 internal fun JsonObject.checkPromptFeedback() {
     val reason = (this["promptFeedback"] as? JsonObject)?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
@@ -324,16 +323,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         return HttpException(enhanceGoogleErrorMessage(detail.message ?: raw), detail.code)
     }
 
-    // 保留无 providerSetting 的重载供既有单测反射调用
     private fun buildCompletionRequestBody(
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): JsonObject = buildCompletionRequestBody(messages, params, providerSetting = null)
-
-    private fun buildCompletionRequestBody(
-        messages: List<UIMessage>,
-        params: TextGenerationParams,
-        providerSetting: ProviderSetting.Google?,
+        providerSetting: ProviderSetting.Google,
     ): JsonObject = buildJsonObject {
         // System message if available
         val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
@@ -366,19 +359,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         // Contents (user messages)
         val capabilities = ProviderCapabilities.resolve(providerSetting, params.model)
-        val replayContext = providerSetting?.let {
-            ThoughtReplayContext(
-                currentOrigin = it.thoughtSignatureOrigin(),
-                policy = capabilities.thoughtPolicy,
-            )
-        } ?: ThoughtReplayContext()
+        val replayContext = ThoughtReplayContext(providerSetting.thoughtSignatureOrigin(), capabilities.thoughtPolicy)
         put(
             "contents",
             buildContents(messages, replayContext)
         )
 
         // Client function tools and model built-in tools share the same array.
-        val compatMode = capabilities.toolCompat
         val useFunctionTools = params.functionTools.isNotEmpty()
         val native = capabilities.allowedBuiltIns(params.builtInTools, useFunctionTools)
         val useBuiltInTools = native.isNotEmpty()
@@ -433,25 +420,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
         if (useFunctionTools && useBuiltInTools) {
-            when (compatMode) {
-                GoogleBuiltInToolCompatMode.STANDARD -> {
-                    // Vertex currently returns opaque search-invocation signatures that it
-                    // rejects on replay. Its mixed-tool path works without this opt-in.
-                    // Developer API / gateways retain their existing required flag.
-                    if (providerSetting?.vertexAI != true) {
-                        put("toolConfig", buildJsonObject {
-                            put("includeServerSideToolInvocations", true)
-                        })
-                    }
-                }
-
-                GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG -> {
-                    put("tool_config", buildJsonObject {
-                        put("include_server_side_tool_invocations", true)
-                    })
-                }
-
-                GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS -> Unit
+            when (capabilities.google?.toolConfigEncoding) {
+                GoogleToolEncoding.STANDARD -> put("toolConfig", buildJsonObject {
+                    put("includeServerSideToolInvocations", true)
+                })
+                GoogleToolEncoding.SNAKE_CASE -> put("tool_config", buildJsonObject {
+                    put("include_server_side_tool_invocations", true)
+                })
+                null -> Unit
             }
         }
 

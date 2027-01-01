@@ -10,7 +10,6 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ThoughtReplayContext
 import me.rerere.ai.provider.executionSource
-import me.rerere.ai.provider.gatewayActive
 import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.GoogleInteractionsMetadata
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -47,7 +46,7 @@ class ReplayTarget(
         params?.model?.supportsFunctions != false,
         params == null || Modality.IMAGE in params.model.inputModalities,
         chatThoughts, useReasoningDetails,
-        provider !is ProviderSetting.Google || !provider.gatewayActive, thoughts,
+        provider !is ProviderSetting.Google || provider.compatibility.allowsNativeServerHistory, thoughts,
     )
     internal val thoughtKeys = when (protocol) {
         ProviderProtocol.OPENAI_RESPONSES -> setOf("reasoning_id", "encrypted_content")

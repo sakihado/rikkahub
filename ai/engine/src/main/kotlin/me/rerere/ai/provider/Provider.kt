@@ -162,16 +162,16 @@ data class CustomHeader(
     val value: String
 )
 
-/** Request headers override provider defaults, which override client-compatibility profile headers.
- * Shared by dispatch and continuation identity. */
+/** Shared by dispatch, file ownership and continuation identity. Keep preset order stable. */
 fun ProviderSetting.effectiveHeaders(headers: List<CustomHeader>): List<CustomHeader> {
+    fun List<CustomHeader>.exceptNamesIn(other: List<CustomHeader>) = filter { base ->
+        other.none { it.name.equals(base.name, ignoreCase = true) }
+    }
     val preset = ClientCompatRegistry.staticHeadersFor(activeClientCompat)
-    val withProvider = preset.filter { base ->
-        customHeaders.none { it.name.equals(base.name, ignoreCase = true) }
-    } + customHeaders
-    return withProvider.filter { base ->
-        headers.none { it.name.equals(base.name, ignoreCase = true) }
-    } + headers
+    val custom = customHeaders.exceptNamesIn(headers) + headers
+    // Google simulation fixes its identity. DSH on other providers remains a default.
+    return if (this is ProviderSetting.Google) preset + custom.exceptNamesIn(preset)
+        else preset.exceptNamesIn(custom) + custom
 }
 
 @Serializable
