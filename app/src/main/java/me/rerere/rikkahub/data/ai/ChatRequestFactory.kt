@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
@@ -38,6 +39,7 @@ import me.rerere.ai.ui.withoutUncommittedPreview
 import me.rerere.ai.util.isHistoryTrimmed
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
+import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextProjection
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
@@ -95,6 +97,37 @@ internal fun compressionBindingCurrent(
     current.config?.role == snapshot.config?.role && current.config?.modelChoice == snapshot.config?.modelChoice &&
     resources.target?.model == scope.binding.target.model
 
+/** Admission is live during preparation, not just when sending the main prompt. All callers
+ * of live() (including OCR and automatic handoff) share it. A successful first main dispatch
+ * hands the remaining steps to the target's ordinary turn binding. */
+internal class PendingTurnStart(
+    private val workspaceKey: String?,
+    private val authorize: (Conversation, LocalResources, Conversation) -> Unit,
+) {
+    @Volatile private var started = false
+
+    fun bind(opening: Conversation, resources: LocalResources, read: LiveTurn): LiveTurn {
+        authorize(opening, resources, opening)
+        return {
+            read().also { (latest, current) -> if (!started) authorize(opening, latest, current) }
+        }
+    }
+
+    suspend fun checkEnvironment(turn: ChatTurnContext) {
+        if (started) return
+        if (workspaceKey != null) {
+            val environment = checkNotNull(turn.options).environment
+            check(environment.workspaceReady && environment.workspaceKey == workspaceKey && turn.workspaceCurrent())
+        }
+        check(turn.bindingIsCurrent()) { "Conversation environment changed" }
+    }
+
+    suspend fun start(turn: ChatTurnContext) {
+        checkEnvironment(turn)
+        started = true
+    }
+}
+
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
  *
@@ -114,6 +147,7 @@ class ChatTurnContext internal constructor(
     internal val compressionAllowed: () -> Boolean = { inputSource.contextState.policy.canHandoff },
     internal val meter: RequestMeter = AppRequestMeter,
     quote: TargetQuote? = null,
+    internal val pendingStart: PendingTurnStart? = null,
 ) {
     // No app-side verified rate source yet. Never substitute a model registry or a user limit.
     internal val rates = quote?.forTarget(scope.binding.target)
@@ -159,22 +193,51 @@ internal fun TurnInputs.compressionContext(
     )
 }
 
+/** Android storage, workspace and tool discovery. Request binding, compilation and dispatch
+ * stay in the factory, including when the host has no workspace or installed tools. */
+internal interface ChatRequestHost {
+    val context: Context
+    val workspaces: WorkspaceRepository
+    val hostReady: Boolean
+    val media: GeneratedMediaSaver
+    suspend fun memory(id: String): String
+    suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean): ConversationOptions
+    suspend fun tools(
+        resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
+        live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
+    ): List<Tool>
+}
+
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
-class ChatRequestFactory(
-    private val context: Context,
+class ChatRequestFactory internal constructor(
     private val providerManager: ProviderManager,
     private val usageRecorder: UsageRecorder,
-    private val chatToolFactory: ChatToolFactory,
-    private val memoryRepository: MemoryRepository,
-    filesManager: FilesManager,
-    private val workspaceRepository: WorkspaceRepository,
-    internal val requestMeter: RequestMeter = AppRequestMeter,
+    internal val requestMeter: RequestMeter,
+    private val host: ChatRequestHost,
 ) {
-    private val mediaSaver = GeneratedMediaSaver(filesManager)
+    constructor(
+        context: Context, providerManager: ProviderManager, usageRecorder: UsageRecorder,
+        chatToolFactory: ChatToolFactory, memoryRepository: MemoryRepository, filesManager: FilesManager,
+        workspaceRepository: WorkspaceRepository, requestMeter: RequestMeter = AppRequestMeter,
+    ) : this(providerManager, usageRecorder, requestMeter, object : ChatRequestHost {
+        override val context = context
+        override val workspaces = workspaceRepository
+        override val hostReady get() = chatToolFactory.hostReady
+        override val media = GeneratedMediaSaver(filesManager)
+        override suspend fun memory(id: String) = buildMemoryPrompt(memoryRepository.getFiles(id))
+        override suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean) =
+            chatToolFactory.options(inputs, chat, switchable, executing)
+        override suspend fun tools(
+            resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
+            live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
+        ) = chatToolFactory.createTools(resources, scope, options, conversationId, live, currentHandoff, currentHistory)
+    })
+
+    private val workspaceRepository get() = host.workspaces
     private val remoteEnvironments = RemoteEnvironmentCache()
 
     internal suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean) =
-        chatToolFactory.options(inputs, chat, switchable)
+        host.options(inputs, chat, switchable, executing = false)
 
     /** Resolve the normal table once. Idle compression uses compressionContext instead. */
     internal suspend fun createContext(
@@ -184,37 +247,40 @@ class ChatRequestFactory(
         regenerateNodeId: Uuid? = null,
         replyId: () -> Uuid? = { null },
         allowDelegation: Boolean = false,
+        pendingStart: PendingTurnStart? = null,
     ): ChatTurnContext {
         val resources = inputs.resources
+        val boundLive = pendingStart?.bind(conversation, resources, live) ?: live
         val scope = LocalTurnScope(resources, conversation)
         val role = scope.binding.role
         val capabilities = scope.binding.target.capabilities
-        val options = chatToolFactory.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
+        val options = host.options(LocalOptions(resources, emptyMap(), false), conversation, false, executing = true)
         return ChatTurnContext(
             retry = inputs.retry,
+            pendingStart = pendingStart,
             quote = inputs.quote,
             scope = scope,
             bindingIsCurrent = {
-                val (latest, current) = live()
+                val (latest, current) = boundLive()
                 scope.requestCurrent(latest, current, checkSearch = options.exposed.search != SearchMode.OFF)
             },
-            strictInputLimit = { live().second.contextState.policy.strictInputTokens },
-            compressionAllowed = { live().second.contextState.policy.canHandoff },
+            strictInputLimit = { boundLive().second.contextState.policy.strictInputTokens },
+            compressionAllowed = { boundLive().second.contextState.policy.canHandoff },
             workspaceCurrent = {
                 val expected = options.environment.workspaceKey
                 expected != null && scope.choices.workspaceId?.let { workspaceRepository.getById(it.toString())?.accessKey() } == expected &&
-                    live().let { (s, c) -> scope.isCurrent(s, c) } && (!options.exposed.host || chatToolFactory.hostReady)
+                    boundLive().let { (s, c) -> scope.isCurrent(s, c) } && (!options.exposed.host || host.hostReady)
             },
             inputSource = conversation,
             compiler = PromptCompiler(
                 prompt = scope.systemPrompt(inputs.nickname),
-                memory = scope.memoryId?.let { buildMemoryPrompt(memoryRepository.getFiles(it)) },
+                memory = scope.memoryId?.let { host.memory(it) },
                 reminderMinutes = role.timeReminderIntervalMinutes.takeIf { role.enableTimeReminder },
                 attachments = TurnAttachments(
                     capabilities = capabilities,
-                    render = context::renderBook,
+                    render = { document, file, spec, progress -> host.context.renderBook(document, file, spec, progress) },
                     ocr = ImageOcr(resources.ocr, inputs.ocrPrompt, providerManager, usageRecorder) {
-                        val (latest, current) = live()
+                        val (latest, current) = boundLive()
                         latest.ocr.takeIf { scope.requestCurrent(latest, current) }
                     }::read,
                     mediaRevision = requestMeter.files::mediaRevision,
@@ -222,13 +288,13 @@ class ChatRequestFactory(
             ),
             options = options,
             meter = requestMeter,
-            tools = if (!options.exposed.functions) emptyList() else chatToolFactory.createTools(
+            tools = if (!options.exposed.functions) emptyList() else host.tools(
                 currentHistory = {
                     val id = replyId()
-                    scope.currentHistory(live, regenerateNodeId, id) to id
+                    scope.currentHistory(boundLive, regenerateNodeId, id) to id
                 },
                 currentHandoff = {
-                    scope.handoff(live, regenerateNodeId, replyId) { id, host ->
+                    scope.handoff(boundLive, regenerateNodeId, replyId) { id, host ->
                         workspaceRepository.getById(id.toString())
                             ?.takeIf { it.accessKey() == options.environment.workspaceKey && options.environment.workspaceReady }
                             ?.let { workspaceRepository.layoutOf(it, host && options.exposed.host && !it.isSsh()) }
@@ -238,14 +304,14 @@ class ChatRequestFactory(
                 scope = scope,
                 options = options,
                 conversationId = conversation.id,
-                live = live,
+                live = boundLive,
             ).let { tools ->
                 val delegate = if (allowDelegation && options.exposed.local.any { it is LocalToolOption.Subagents }) {
                     bindDelegation(
                         resources, conversation, tools,
                         loadWorkspace = { id -> workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey } },
                         openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
-                        live = live, scope = scope,
+                        live = boundLive, scope = scope,
                         requestMeter = requestMeter,
                     ) { setting ->
                         usageRecorder.wrap(
@@ -256,7 +322,7 @@ class ChatRequestFactory(
                 } else null
                 if (delegate == null) tools else tools + delegate
             },
-        )
+        ).also { pendingStart?.checkEnvironment(it) }
     }
 
     /**
@@ -271,21 +337,20 @@ class ChatRequestFactory(
         prepareContext: suspend (List<UIMessage>, StepRequest?, suspend (ContextProjection) -> PreparedModelRequest) -> StepRequest,
         executorTools: List<Tool>,
         validateBudget: () -> Unit,
-        beforeDispatch: suspend () -> Unit = {},
     ): Pair<AgentRequest, AgentHooks> {
         val environments = WorkspaceEnvironmentReader(remoteEnvironments)
         var includesWorkspace = false
         val request = turn.agentRequest(providerManager, usageRecorder, messages, executorTools) {
             validateBudget()
             check(!includesWorkspace || turn.workspaceCurrent()) { "Conversation environment changed" }
-            beforeDispatch()
+            turn.pendingStart?.start(turn)
         }
         val params = turn.chatParams(executorTools)
         val compiler = checkNotNull(turn.compiler)
         suspend fun prepare(
             history: List<UIMessage>, rejected: StepRequest?, input: StepInput? = null,
         ): StepRequest {
-            Log.i(TAG, "prepareStep: ${turn.model.id}")
+            turn.pendingStart?.checkEnvironment(turn)
             val snapshot = turn.scope.choices.workspaceId?.takeIf {
                 turn.options?.environment?.workspaceReady == true && turn.workspaceCurrent()
             }?.let { id ->
@@ -309,7 +374,7 @@ class ChatRequestFactory(
                 processingStatus.value = null
             }
         }
-        val hooks = ChatStepHooks(mediaSaver, takePendingParts, prepareOriginal = { input, rejected ->
+        val hooks = ChatStepHooks(host.media, takePendingParts, prepareOriginal = { input, rejected ->
             prepare(input.history, rejected, input)
         }) { history, rejected -> prepare(history, rejected) }
         return request to hooks
@@ -353,7 +418,7 @@ class ChatRequestFactory(
             )
         }
         val summary = result.requireHandoff(turn.providerSetting) {
-            context.getString(R.string.chat_page_compress_tool_call_response)
+            host.context.getString(R.string.chat_page_compress_tool_call_response)
         }
         trace("handoff_output", me.rerere.rikkahub.data.ai.context.estimateText(summary).toInt())
         return summary

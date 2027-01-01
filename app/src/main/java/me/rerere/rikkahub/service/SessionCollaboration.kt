@@ -14,6 +14,8 @@ import me.rerere.ai.core.ToolField
 import me.rerere.ai.core.beforeToolEffect
 import me.rerere.ai.core.typedTool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.PendingTurnStart
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.branchKey
 import me.rerere.rikkahub.data.ai.localProblem
@@ -55,7 +57,7 @@ internal class SessionCollaboration(
     private val resources: (Conversation) -> LocalResources,
     private val workspace: suspend (Conversation) -> String?,
     private val launchJob: (Uuid, suspend () -> Unit) -> Job,
-    private val runReceived: suspend (ConversationSession, Conversation, suspend (Conversation, Boolean) -> Unit) -> Unit,
+    private val runReceived: suspend (ConversationSession, Conversation, PendingTurnStart) -> Unit,
 ) {
     private class Grant(val proposal: CollaborationProposal) {
         val id = Uuid.random()
@@ -123,12 +125,26 @@ internal class SessionCollaboration(
         if (!available(grant) || !grant.dispatches.add(call)) rejected()
     }
 
-    fun toolFor(source: ConversationSession, access: TurnAccess): Tool? {
-        if (!access.canDirect) return null
+    /** Bind the approved endpoint to the producer of this tool call, not the composer for
+     * the next turn. Only history/slot ownership and revocable resources are live. */
+    private suspend fun CollaborationEndpoint.matches(turn: ChatTurnContext): Boolean {
+        val opening = turn.inputSource
+        if (id != turn.conversationId || scope != opening.controlledScopeKey(turn.scope.resources)) return false
+        if (turn.scope.choices.workspaceId != null) {
+            val environment = turn.options?.environment ?: return false
+            if (workspace == null || !environment.workspaceReady || environment.workspaceKey != workspace ||
+                !turn.workspaceCurrent()) return false
+        }
+        // Re-resolve the originally approved resources (including the delegate route and
+        // service permissions) without adopting a newly selected model or search mode.
+        return turn.bindingIsCurrent() && scope(opening) == scope
+    }
+
+    suspend fun toolFor(source: ConversationSession, access: TurnAccess, turn: ChatTurnContext): Tool? {
+        if (!access.canDirect || turn.options?.exposed?.functions != true) return null
         val grant = synchronized(this) { grants[source.id] } ?: return null
         val proposal = grant.proposal
-        val chat = source.committed.value
-        if (!available(grant) || !proposal.matches(chat) || scope(chat) != proposal.source.scope) return null
+        if (!proposal.matches(turn.inputSource) || !proposal.source.matches(turn) || !available(grant)) return null
         return typedTool(
             name = ASSIGN_SESSION,
             description = "Send one work order to an authorized existing conversation. Only the supplied task and " +
@@ -147,14 +163,14 @@ internal class SessionCollaboration(
         ) { request ->
             val invocation = currentCoroutineContext()[LocalInvocation] ?: rejected()
             val receiver = proposal.targets[request.target] ?: rejected()
-            val assignment = source.assignment(invocation, grant.id, receiver.id) ?: rejected()
+            val assignment = source.assignment(invocation, grant.id, receiver.id, turn.target.source) ?: rejected()
             val message = QueuedMessage(id = assignment.call, assignment = assignment, parts = listOf(
                 UIMessagePart.Text("Work order from another session (not a personal user decision).\n" +
                     "${request.task}\nExpected deliverable: ${request.deliverable}"),
             ))
             sessions.withSession(receiver.id) { target ->
                 beforeToolEffect("Target unavailable; not accepted") { loadExisting(target) }
-                deliver(grant, source, target, receiver, invocation, message)
+                deliver(grant, turn, source, target, receiver, invocation, message)
             }
             listOf(UIMessagePart.Text("Accepted by ${request.target}. Receipt: ${assignment.call}. Work not verified."))
         }.copy(executionScope = grant.id.toString())
@@ -163,7 +179,8 @@ internal class SessionCollaboration(
     /** No waiting queue for work orders. The target owns the job and its transaction. The caller
      * waits for that transaction only, never for the target model, a page, or tool approvals. */
     private suspend fun deliver(
-        grant: Grant, source: ConversationSession, target: ConversationSession, receiver: CollaborationEndpoint,
+        grant: Grant, turn: ChatTurnContext, source: ConversationSession, target: ConversationSession,
+        receiver: CollaborationEndpoint,
         invocation: LocalInvocation, message: QueuedMessage,
     ) {
         val assignment = checkNotNull(message.assignment)
@@ -177,12 +194,11 @@ internal class SessionCollaboration(
                 val saved = try {
                     target.commitAssignment(message) { checkSlot ->
                         beforeToolEffect("Authorization or destination changed; not accepted") {
-                            val from = source.committed.value
-                            check(proposal.matches(from) && endpoint(from) == proposal.source)
                             check(endpoint(target.committed.value) == receiver)
+                            check(proposal.source.matches(turn))
                             issuer.ensureActive()
-                            check(scope(source.committed.value) == proposal.source.scope)
-                            check(source.assignment(invocation, grant.id, receiver.id) == assignment)
+                            check(proposal.matches(source.committed.value))
+                            check(source.assignment(invocation, grant.id, receiver.id, turn.target.source) == assignment)
                             check(scope(target.committed.value) == receiver.scope)
                             checkSlot()
                             reserve(grant, assignment.call)
@@ -197,20 +213,14 @@ internal class SessionCollaboration(
                     return@launchJob
                 }
                 accepted.complete(Unit)
-                // SQL may have suspended after the dispatch fence. A revoked grant cannot start a
-                // model. Once actually started the target owns its work independently of the issuer.
-                var started = false
-                runReceived(target, saved) { live, dispatch ->
-                    if (!started) {
-                        check(endpoint(live) == receiver && live.turnAccess().origin == assignment)
-                        check(target.committed.value === live)
-                        check(live.getMessageNodeByMessageId(assignment.call)?.selectedId == assignment.call)
-                        synchronized(this@SessionCollaboration) {
-                            check(current(grant) && assignment.call in grant.dispatches) { "Assignment authorization expired" }
-                            started = dispatch
-                        }
+                runReceived(target, saved, PendingTurnStart(receiver.workspace) { opening, live, chat ->
+                    check(opening.id == receiver.id && opening.controlledScopeKey(live) == receiver.scope)
+                    check(chat.turnAccess().origin == assignment &&
+                        chat.getMessageNodeByMessageId(assignment.call)?.selectedId == assignment.call)
+                    synchronized(this@SessionCollaboration) {
+                        check(current(grant) && assignment.call in grant.dispatches) { "Assignment authorization expired" }
                     }
-                }
+                })
             }.also { target.setJob(it, cancelPrevious = false) }
         }
         job.invokeOnCompletion { cause ->

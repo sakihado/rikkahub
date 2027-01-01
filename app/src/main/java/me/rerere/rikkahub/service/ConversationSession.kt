@@ -190,12 +190,13 @@ class ConversationSession(
      * its durable local call, not the provider ID or a matching historical tool card. */
     @Synchronized
     internal fun assignment(
-        invocation: LocalInvocation, grant: Uuid, receiver: Uuid,
+        invocation: LocalInvocation, grant: Uuid, receiver: Uuid, bound: ExecutionSource,
     ): InputOrigin.Assignment? {
         val turn = activeReply ?: return null
         val site = turn.target ?: return null
         if (turn.settled || turn.incarnation != incarnation || turn.slot != jobToken || getJob()?.isActive != true ||
-            invocation.replyId != site.replyId || site.run.diagnostic || site.run.conversationId != id) return null
+            invocation.replyId != site.replyId || site.run.diagnostic || site.run.conversationId != id ||
+            !site.run.source.sameTarget(bound)) return null
         val chat = committed.value
         if (!chat.owns(site) || !chat.turnAccess().canDirect) return null
         val call = chat.replyNode?.selectedCandidate?.calls?.get(invocation.callId) ?: return null

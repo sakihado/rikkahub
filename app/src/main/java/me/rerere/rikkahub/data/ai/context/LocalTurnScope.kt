@@ -17,7 +17,7 @@ import kotlin.uuid.Uuid
  * and folder edits are NOT execution inputs; retained supplemental instructions belong to the chat.
  * Do not serialize this object: the supplementary prompt belongs in the parent's system channel.
  */
-internal class LocalTurnScope(resources: LocalResources, source: Conversation) {
+internal class LocalTurnScope(val resources: LocalResources, source: Conversation) {
     val binding = resources.bind(source)
     val choices get() = binding.choices
     val memoryId get() = binding.access.memoryId

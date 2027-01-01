@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.chatInputs
 import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.ai.PendingTurnStart
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import android.app.Application
 import android.util.Log
@@ -445,7 +446,7 @@ internal class ConversationTurnCoordinator(
         external: PreparedTurn? = null,
         firstSend: Boolean = false,
         confirmed: Conversation? = null,
-        assignmentGuard: (suspend (Conversation, Boolean) -> Unit)? = null,
+        pendingStart: PendingTurnStart? = null,
     ): TurnOutcome {
         val conversationId = session.id
         val debugRequestId = diagnostic?.send ?: continuationReceipt
@@ -560,7 +561,6 @@ internal class ConversationTurnCoordinator(
         ) prepare@{ conversation ->
             if (external != null) return@prepare external
             if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
-            assignmentGuard?.invoke(conversation, false)
             val inputs = settingsStore.settingsFlow.value.chatInputs(conversation)
             // A queued send can suspend in the initial flush. Do not let a changed target
             // inherit the receipt checked at dequeue. A user-approved continuation is a new claim.
@@ -584,6 +584,7 @@ internal class ConversationTurnCoordinator(
                 regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
                 allowDelegation = access.canDirect,
+                pendingStart = pendingStart,
             )
             if (firstSend && turn.bindingIsCurrent()) {
                 settingsStore.update { it.rememberFirstSend(conversation.assistantId, turn.target) }
@@ -620,7 +621,7 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val assignment = if (turn.options?.exposed?.functions == true) collaboration.toolFor(session, access) else null
+            val assignment = collaboration.toolFor(session, access, turn)
             val executors = turn.executorsForTurn(!access.canDirect, assignment)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
@@ -631,7 +632,6 @@ internal class ConversationTurnCoordinator(
                     executorTools = executors,
                     prepareContext = maintenance::prepare,
                     validateBudget = maintenance::validateBudget,
-                    beforeDispatch = { assignmentGuard?.invoke(session.committed.value, true) },
                 )
             }
             PreparedTurn(

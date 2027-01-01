@@ -196,10 +196,14 @@ internal class ChatService(
             options.environment.workspaceKey?.takeIf { options.environment.workspaceReady }
         },
         launchJob = { id, block -> launchGenerationJob(id, block = block) },
-        runReceived = { session, committed, guard ->
-            turnCoordinator.runTurn(session, firstSend = committed.config?.pendingFirstSend == true,
-                confirmed = committed, assignmentGuard = guard)
-            _generationDoneFlow.emit(session.id)
+        runReceived = { session, committed, pendingStart ->
+            try {
+                turnCoordinator.runTurn(session, firstSend = committed.config?.pendingFirstSend == true,
+                    confirmed = committed, pendingStart = pendingStart)
+                _generationDoneFlow.emit(session.id)
+            } catch (error: Exception) {
+                turnCoordinator.reportFailure(session, error, R.string.error_title_generation)
+            }
         },
     )
 
