@@ -240,6 +240,9 @@ internal object ContextBaselineWorkloads {
 
     // Fixed schemas isolate the one new temporary message from changes to production tool descriptions.
     const val LOOKUP_CUE_TOKENS = 49
+    // Increment over the existing progress note for three two-digit file steps in this fixture.
+    const val RECENT_REFS_TOKENS = 54
+    const val FOUR_REMINDERS_AND_LOOKUP = LOOKUP_CUE_TOKENS + 4 * RECENT_REFS_TOKENS
 
     fun baselineTools(): List<Tool> = listOf(
         Tool("workspace_read_file", "Read lines from a workspace file.") { error("offline") },

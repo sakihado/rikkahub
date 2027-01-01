@@ -15,6 +15,7 @@ import me.rerere.ai.util.isAttachmentPart
 import me.rerere.ai.util.isDerivedReceipt
 import me.rerere.ai.util.isOmitted
 import me.rerere.ai.util.localResultLimit
+import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
 import me.rerere.rikkahub.data.model.ContextSource
 import me.rerere.rikkahub.data.model.hasAttachmentOriginal
@@ -87,6 +88,32 @@ internal class HistoryFacts(private val history: ContextHistory) {
             if (units.any { it.exploration }) count++ else if (key == last) return@lazy false
         }
         progressReminderDue(count)
+    }
+
+    /** Called only for a due reminder, on the chosen view. Keep identifiers out of ordinary tool payloads. */
+    fun progressHint(): String = buildString {
+        append(PROGRESS_HINT)
+        var listed = 0
+        for (key in timeline.takeLast(3).asReversed()) {
+            val row = history.byId.getValue(key.messageId)
+            if (row.isSynthetic || row.role != MessageRole.ASSISTANT) continue
+            val calls = groups.getValue(key)
+            for (slot in calls.indices.reversed()) {
+                val unit = calls[slot]
+                val tool = unit.part as? UIMessagePart.Tool ?: continue
+                if (!tool.business || !unit.exploration || !unit.canTrim || unit.representation == Representation.REFERENCE) continue
+                // Legacy aliases lack a block coordinate. Do not suggest a ref that would
+                // make the entire processed batch ambiguous. The tool rechecks on use.
+                if (row.originalSite == null && row.parts.count { it == tool } != 1) continue
+                val ref = row.historyRef(unit.index)
+                if (ref in history.work.active || ref in history.work.processed) continue
+                // Never elevate arbitrary commands, paths or output to a request note.
+                val name = tool.toolName.takeIf { hintToolName.matches(it) } ?: "tool"
+                if (listed == 0) append("\nRecent refs (newest first; step.slot tool ~tokens):")
+                append("\n${key.step}.${slot + 1} $name ~${unit.tokens} $ref")
+                if (++listed == 3) return@buildString
+            }
+        }
     }
 
     val recent by lazy { recent(history.state.policy.keepRecentAgentSteps) }
@@ -189,6 +216,8 @@ private val UIMessagePart.Tool.business: Boolean get() {
     val result = runCatching { JsonInstant.parseToJsonElement(text) as? JsonObject }.getOrNull()
     return !(result?.get("output") == JsonPrimitive("") && result["skippedBytes"] == null)
 }
+
+private val hintToolName = Regex("[A-Za-z0-9_.-]{1,32}")
 
 private val nonExploration = setOf(
     "workspace_edit_file", "workspace_write_file", "workspace_export_file", "workspace_shell_kill", "debug_action",

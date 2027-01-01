@@ -2832,6 +2832,36 @@ class OriginalTurnTest {
         assertEquals(2, reads)
     }
 
+    @Test fun `progress nudge refs work directly for batch processed and activate beside the next read`() = scenario {
+        val settings = bindSettings()
+        live.update { it.bindConfig(settings).copy(contextState = ConversationContext(policy =
+            ConversationContextPolicy(enabled = false))) }
+        tools = listOf(Tool("read", "read", isReadOnly = true) { text("evidence ${++reads}") })
+        fun read(n: Int) = UIMessagePart.Tool("read$n", "read", "{}")
+        var refs = emptyList<String>()
+        send = { n -> when (n) {
+            in 1..6 -> listOf(read(n))
+            7 -> {
+                val note = requests.last().single { it.isSynthetic && PROGRESS_HINT in it.toText() }.toText()
+                refs = Regex("t:[a-f0-9]{20}").findAll(note).map { it.value }.toList()
+                assertEquals(3, refs.size)
+                listOf(read(n), UIMessagePart.Tool("done", SESSION_STATE,
+                    """{"action":"processed","ref":"${refs.drop(1).joinToString(",")}"}"""),
+                    UIMessagePart.Tool("keep", SESSION_STATE, """{"action":"activate","ref":"${refs.first()}"}"""))
+            }
+            else -> text("done")
+        } }
+        assertEquals(8, preparedTurn(settings, notes = true).size)
+        assertEquals(7, reads)
+        reopen()
+        val saved = ContextHistory(chat)
+        assertEquals(refs.drop(1).toSet(), saved.work.processed.keys)
+        assertEquals(setOf(refs.first()), saved.work.active)
+        val reader = ConversationHistoryReader(database.archives, chat.id) { saved.modelBranch }
+        for ((i, ref) in refs.withIndex()) assertTrue("evidence ${6 - i}" in reader.read(ref).content)
+        assertFalse(PROGRESS_HINT in saved.branch.toString())
+    }
+
     @Test fun `progress nudge is measured only after six exploration batches across turns and not written to chat`() = scenario {
         val settings = bindSettings()
         live.update { it.bindConfig(settings).copy(contextState = ConversationContext(

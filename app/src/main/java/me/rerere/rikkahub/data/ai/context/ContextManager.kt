@@ -214,20 +214,24 @@ internal class ContextManager(
             // room before maintenance; neither hint may trigger another cut or a retry.
             val lookup = !rejected && changes.isNotEmpty() && tools.any { it.name == CONVERSATION_HISTORY } &&
                 history.introducesReferences(changes)
-            val hint = when {
-                rejected || request.beforeReplay.messages.isEmpty() -> null
-                lookup -> HISTORY_HINT
+            val hints = when {
+                rejected || request.beforeReplay.messages.isEmpty() -> emptyList()
+                lookup -> listOf(HISTORY_HINT)
                 initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
-                    tools.any { it.name == SESSION_STATE } && history.facts.remindProgress -> PROGRESS_HINT
-                else -> null
+                    tools.any { it.name == SESSION_STATE } && history.facts.remindProgress ->
+                    listOf(value.facts.progressHint(), PROGRESS_HINT).distinct()
+                else -> emptyList()
             }
-            if (hint != null) {
+            // Fall back to the plain reminder if refs don't fit. Measure from the same
+            // compiled input, never stack the two tails or re-run prompt tools.
+            for (hint in hints) {
                 try {
                     val hinted = measure(value, compiled = request.beforeReplay.withContextHint(hint))
                     val budget = hinted.budget.forRewriteOf(initial)
                     if (budget.fits && budget.canSendChat && budget.inputTokens <= high &&
                         (!lookup || budget.improves(initial))) {
                         request = hinted.copy(budget = budget)
+                        break
                     }
                 } catch (error: ContextStateException) {
                     if (!error.budgetExceeded) throw error

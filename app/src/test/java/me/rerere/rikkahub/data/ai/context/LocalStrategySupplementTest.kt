@@ -66,7 +66,7 @@ class LocalStrategySupplementTest : LocalStrategyReplay() {
     @Test fun ordinaryAge() = runTest(timeout = 5.minutes) {
         val stock = runPair("backlog", backlog, info)
         val none = runPair("sliding", sliding, info)
-        assertEquals(listOf(2030886, 6211360, 6208143, 6224115).map { it + C01.LOOKUP_CUE_TOKENS }, listOf(stock, none).flatMap { runs ->
+        assertEquals(listOf(2030886, 6211360, 6208143, 6224115).map { it + C01.FOUR_REMINDERS_AND_LOOKUP }, listOf(stock, none).flatMap { runs ->
             listOf(Arm.F, Arm.C).map { arm -> runs.getValue(arm).sumOf { it.input } }
         })
         for (distance in listOf(3, 5)) {

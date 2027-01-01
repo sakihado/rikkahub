@@ -474,6 +474,14 @@ class SessionWorkTest {
             assertTrue(PROGRESS_HINT in loose.request.messages.last().toText())
             assertTrue(loose.budget.localTokens > loose.baseline.localTokens)
             assertTrue(loose.budget.bodyBytes > loose.baseline.bodyBytes)
+            val tail = loose.request.messages.last().toText()
+            assertEquals(reads.takeLast(3).reversed().map { historyRef(old.id, it) },
+                tail.lines().drop(2).map { it.substringAfterLast(' ') })
+            val plainLimit = loose.baseline.inputTokens + 50
+            val plain = prepare(plainLimit, enabled, true)
+            assertEquals(PROGRESS_HINT, plain.request.messages.single { it.isSynthetic }.toText())
+            assertEquals(loose.state.copy(policy = loose.state.policy.copy(strictInputTokens = plainLimit)), plain.state)
+            assertTrue(plain.budget.inputTokens <= plainLimit && plain.budget.inputTokens < loose.budget.inputTokens)
             val tight = prepare(loose.baseline.inputTokens + 1, enabled, true)
             assertEquals(loose.baseline.localTokens, tight.budget.localTokens)
             assertFalse(PROGRESS_HINT in tight.request.messages.toString())
@@ -481,6 +489,33 @@ class SessionWorkTest {
             assertFalse(PROGRESS_HINT in prepare(128_000, enabled, false).request.messages.toString())
         }
         assertFalse(PROGRESS_HINT in prepare(128_000, false, true, rejected = true).request.messages.toString())
+    }
+
+    @Test fun `recent refs exclude held processed hidden and ambiguous results and never copy tool data`() {
+        fun read(n: Int) = tool.copy(toolName = "workspace_shell", toolCallId = "call$n", stepIndex = n,
+            input = """{"command":"PRIVATE-COMMAND"}""", output = listOf(UIMessagePart.Text("PRIVATE-CONTENT")))
+        val duplicate = read(5)
+        val parts = (1..4).map(::read) + listOf(duplicate, duplicate, read(6),
+            read(6).copy(toolCallId = "receipt", toolName = "conversation_history"),
+            read(6).copy(toolCallId = "bad", toolName = "bad\nPRIVATE-NAME"))
+        val row = old.copy(parts = parts, committedPartCount = parts.size)
+        val h = ContextHistory(listOf(question, row), initial.state)
+        val hint = h.facts.progressHint()
+        assertTrue(h.facts.remindProgress)
+        assertFalse("PRIVATE" in hint)
+        val refs = listOf(8, 6, 3).map { row.historyRef(it) }
+        assertEquals(refs, hint.lines().drop(2).map { it.substringAfterLast(' ') })
+        assertTrue("6.1 workspace_shell" in hint)
+        val held = h.change(WorkPatch(activate = refs.first(), processed = listOf(refs[1])))
+        val saved = held.state.copy(trimmed = setOf(me.rerere.rikkahub.data.model.TrimmedOutput(
+            old.id, "call4", 3, 100L, row.blockVersion(3))))
+        assertEquals(PROGRESS_HINT, held.copy(state = saved).facts.progressHint())
+
+        val revoked = read(6).copy(toolName = "conversation_search")
+        val blocked = row.copy(parts = (1..5).map(::read) + revoked, committedPartCount = 6)
+        val limited = ContextHistory(listOf(question, blocked), initial.state).forAccess(me.rerere.rikkahub.data.ai.DataAccess())
+        assertFalse(blocked.historyRef(5) in limited.facts.progressHint())
+        assertFalse(limited.facts.remindProgress)
     }
 
     @Test fun `new result references get one measured lookup hint even above preference but never require it`() = runTest {

@@ -365,6 +365,10 @@ class ContextBaselineTest {
                 val budget = stepResult.getOrThrow()
                 val wire = capture(provider, chosen)
                 assertEquals(strategy == "current_auto" && stepNum == 2, "[Tool results shortened." in wire)
+                // Sliding is already above the preference before those reminders. Never
+                // spend the space reclaimed by maintenance to insert a progress note.
+                val refsDue = strategy == "current_auto" && workload.name == "long_loop_backlog" && stepNum % 6 == 0
+                assertEquals(refsDue, "Recent refs (newest first;" in wire)
                 val currentPrefix = budget.prefix
                 // Keep the C01 simulated *report* frozen even though calibration now survives
                 // a hint toggle. Neither this coarse proxy nor calibration is a real cache hit.
@@ -1313,12 +1317,17 @@ class ContextBaselineTest {
             minTokens = minTokens + cue, prefixRewrites = prefixRewrites + 1,
             trajectory = trajectory.mapIndexed { i, n -> if (i == 1) n + cue else n },
         )
+        val refs = ContextBaselineWorkloads.RECENT_REFS_TOKENS
+        val withRecentRefs = batched.withLookupCue().run {
+            copy(endTokens = endTokens + refs,
+                trajectory = trajectory.mapIndexed { i, n -> if ((i + 1) % 6 == 0) n + refs else n })
+        }
         val old = frozen.c031StagedParallelTrim
         val expected = frozen.copy(
             endToEndParity = frozen.endToEndParity.run {
                 copy(turnWireDigests = turnWireDigests.take(2) + if (originals) "4428c2ac7d0a4cae" else "82f8a9fb22042770")
             },
-            longLoopBacklog = frozen.longLoopBacklog + ("current_auto" to batched.withLookupCue()),
+            longLoopBacklog = frozen.longLoopBacklog + ("current_auto" to withRecentRefs),
             longLoopSliding = frozen.longLoopSliding + ("current_auto" to slidingAuto.withLookupCue()),
             compositeSession = frozen.compositeSession.copy(
                 idlePreviewEstimatedNetTokens = if (originals) 35858 else 20735,
@@ -1343,7 +1352,7 @@ class ContextBaselineTest {
         println("C07.1E controls $file: " + backlog["current_auto"] + " / " + sliding["current_auto"] + " wire=" + fingerprint(outboundDigests.joinToString(":")))
         assertEquals("C01 with C03.1 representation, C07.1E automatic and C10 reason deltas", expected, snapshot)
         assertEquals(190, outboundDigests.size)
-        val expectedWire = if (originals) "4dce5c4bf54bad73a8cd251e35591fb9" else "4e12e10292a21e5e237e95a2de47b109"
+        val expectedWire = if (originals) "e97cb52832fe520599b8eecfda12f71e" else "433f936d2e82f99983066bec400350e1"
         assertEquals("C01 ordered HTTP bodies ($file)", expectedWire, fingerprint(outboundDigests.joinToString(":")))
     }
 }
