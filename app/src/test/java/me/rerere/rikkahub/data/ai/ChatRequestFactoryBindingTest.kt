@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.service.DiagnosticDispatch
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -94,7 +95,7 @@ class ChatRequestFactoryBindingTest {
             inbox.pause()
             val old = listOf(UIMessagePart.Text("before-edit"))
             if (remote) accept("send", ConversationAction.Send(old)) {
-                inbox.enqueue(old, debugRequestId = it)
+                inbox.enqueue(old, diagnostic = DiagnosticDispatch(it))
                 d.progress(it, "queued")
             } else inbox.enqueue(old)
             val edit = ConversationAction.EditQueued(inbox.state.value.messages.single().id, listOf(UIMessagePart.Text("after-edit")))

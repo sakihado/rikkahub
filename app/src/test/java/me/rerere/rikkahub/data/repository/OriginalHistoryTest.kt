@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.repository
 
+import me.rerere.rikkahub.service.DiagnosticDispatch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -152,7 +153,7 @@ class OriginalHistoryTest {
     }
 
     @Test fun `opening input origins supplements and first inclusion stay scoped to the candidate and fork`() = isolated {
-        val delegated = QueuedMessage(parts = question.parts, debugRequestId = "debug-request").asHistoryInput()
+        val delegated = QueuedMessage(parts = question.parts, diagnostic = DiagnosticDispatch("debug-request")).asHistoryInput()
         assertEquals(InputOrigin.Delegated("debug-request"), delegated.origin)
         val notice = HistoryInput(InputOrigin.Runtime, listOf(UIMessagePart.Notice("完成", "任务结束")))
         val input = Conversation.ofId(Uuid.random()).addCandidate(Uuid.random(), HistoryCandidate.input(delegated))

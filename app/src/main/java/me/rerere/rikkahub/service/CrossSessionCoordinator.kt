@@ -250,10 +250,10 @@ internal class CrossSessionCoordinator(
         diagnostics.markShown(observerId, toolCallId)
     }
 
-    fun turnApprovalHandler(observerId: Uuid, isDelegatedTurn: Boolean): TurnApprovalHandler =
+    fun turnApprovalHandler(observerId: Uuid): TurnApprovalHandler =
         object : TurnApprovalHandler {
             override fun shouldIntercept(reason: AgentFinishReason, availableToolNames: Set<String>): Boolean =
-                !isDelegatedTurn && reason is AgentFinishReason.AwaitingApproval &&
+                reason is AgentFinishReason.AwaitingApproval &&
                     DEBUG_ACTION_TOOL_NAME in availableToolNames
 
             override suspend fun prepareReview(tool: UIMessagePart.Tool): UIMessagePart.Tool =

@@ -310,7 +310,7 @@ class DebugActionsTest {
         assertFalse(send.requiresModel)
         assertFalse(send.blocked(chat, true, null))
         val inbox = ConversationInbox()
-        inbox.enqueue(send.parts, send.answer, debugRequestId = "request")
+        inbox.enqueue(send.parts, send.answer, diagnostic = DiagnosticDispatch("request"))
         val id = inbox.state.value.messages.single().id
         inbox.finishEdit(id, listOf(UIMessagePart.Text("edited")))
         val queued = (inbox.takeNext() as InboxTurn.Message).message
@@ -583,7 +583,7 @@ class DebugActionsTest {
 
         // 1. Normal user-queued message edited by diagnostic request `second` (debugRequestId == null, editedBy == second).
         val inbox = ConversationInbox()
-        inbox.enqueue(listOf(UIMessagePart.Text("user normal")), answer = true, debugRequestId = null)
+        inbox.enqueue(listOf(UIMessagePart.Text("user normal")), answer = true)
         val normalId = inbox.state.value.messages.single().id
         val editNormal = acceptEdit(observerA, shortA, "edit-normal", normalId, "scope-1")
         inbox.finishEdit(normalId, listOf(UIMessagePart.Text("edited")), editor = editNormal)
@@ -603,7 +603,7 @@ class DebugActionsTest {
 
         // 2. Delegated queued message `first` edited by another observer `observerB` -> rejected!
         val firstSend = enqueueSend(observerA, shortA, "send-1", "scope-1")
-        inbox.enqueue(listOf(UIMessagePart.Text("from A")), answer = true, debugRequestId = firstSend)
+        inbox.enqueue(listOf(UIMessagePart.Text("from A")), answer = true, diagnostic = DiagnosticDispatch(firstSend))
         val delId = inbox.state.value.messages.single().id
         val crossObserverEdit = acceptEdit(observerB, shortB, "edit-by-B", delId, "scope-1")
         inbox.finishEdit(delId, listOf(UIMessagePart.Text("hijacked by B")), editor = crossObserverEdit)
@@ -612,7 +612,7 @@ class DebugActionsTest {
 
         // 3. Delegated queued message `first2` edited by SAME observer `edit2`: scope change or revoke+regrant rejects!
         val firstSend2 = enqueueSend(observerA, shortA, "send-2", "scope-1")
-        inbox.enqueue(message.parts, debugRequestId = firstSend2)
+        inbox.enqueue(message.parts, diagnostic = DiagnosticDispatch(firstSend2))
         val same = inbox.state.value.messages.single()
         val sameObserverEdit = acceptEdit(observerA, shortA, "edit-by-A", same.id, "scope-1")
         inbox.finishEdit(same.id, listOf(UIMessagePart.Text("edited")), sameObserverEdit)
@@ -626,7 +626,7 @@ class DebugActionsTest {
         assertFalse(d.beginQueued(resumed, chat.id, "scope-1"))
 
         // 4. EditQueued approvalVersion binds scope, answer, debugRequestId and editedBy.
-        inbox.enqueue(listOf(UIMessagePart.Text("queued")), answer = true, debugRequestId = null)
+        inbox.enqueue(listOf(UIMessagePart.Text("queued")), answer = true)
         val qItem = inbox.state.value.messages.single()
         val editCmd = ConversationAction.EditQueued(qItem.id, listOf(UIMessagePart.Text("new")))
         val v1 = editCmd.approvalVersion(chat, inbox.state.value, null, null, "scope-a", "new")

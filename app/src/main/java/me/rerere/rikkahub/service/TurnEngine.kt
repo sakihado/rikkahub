@@ -106,6 +106,8 @@ internal class PreparedTurn(
     val reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
     val onDurableStep: suspend (UIMessage) -> Unit = {},
     val onCompleted: suspend (Conversation) -> Unit = {},
+    val approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
+    val diagnostic: Boolean = false,
 )
 
 internal interface TurnApprovalHandler {
@@ -194,7 +196,6 @@ internal class TurnEngine {
         claim: ReplyClaim? = null,
         confirmed: Conversation? = null,
         beforeBegin: suspend () -> Unit = {},
-        approvalHandler: TurnApprovalHandler = NoOpTurnApprovalHandler,
         callbacks: TurnCallbacks = NoOpTurnCallbacks,
         prepare: suspend (conversation: Conversation) -> PreparedTurn,
     ): TurnOutcome {
@@ -257,7 +258,7 @@ internal class TurnEngine {
                     val original = if (conversation.config?.acp == null) {
                         val site = session.reserveOriginal(reply, target.continuedMessageId,
                             checkNotNull(prepared.resumeTarget).source, claim != null && breakpoint == null, breakpoint != null,
-                            prepared.reasoning)
+                            prepared.reasoning, prepared.diagnostic)
                         session.flush(ConversationWriteReason.CHECKPOINT, { session.currentOriginal(reply) })
                         object : AgentExecution {
                             override val start = site.run
@@ -304,6 +305,7 @@ internal class TurnEngine {
                                     if (original != null) {
                                         check(event.message.id == original.replyId)
                                         session.settleOriginal(reply, checkNotNull(event.message.stopReason))
+                                        val approvalHandler = prepared.approvalHandler
                                         if (approvalHandler.shouldIntercept(event.reason, event.availableToolNames)) {
                                             answeredAutomatically = approvalHandler.reviewOriginals(session)
                                         }

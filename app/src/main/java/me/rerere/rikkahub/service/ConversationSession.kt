@@ -452,10 +452,11 @@ class ConversationSession(
     internal fun reserveOriginal(
         turn: ReplyTurn, continuedId: Uuid?, source: ExecutionSource, approval: Boolean, breakpoint: Boolean,
         reasoning: me.rerere.ai.provider.ReasoningOptions? = null,
+        diagnostic: Boolean = false,
     ): SupplementTarget {
         requireActiveReply(turn)
         check(turn.target == null)
-        val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint)
+        val (next, target) = committed.value.startOriginalTurn(turn.nodeId, continuedId, source, approval, breakpoint, diagnostic)
         turn.target = target
         if (turn.slot == jobToken) _execution.value = execution.value?.copy(source = source, reasoning = reasoning)
         _replyMessageId.value = target.replyId

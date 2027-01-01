@@ -10,7 +10,8 @@ import me.rerere.rikkahub.data.model.PendingSupplement
 import me.rerere.rikkahub.data.model.addCandidate
 import me.rerere.rikkahub.data.model.retireOrphanedPending
 import me.rerere.rikkahub.data.model.selectedCandidate
-import me.rerere.rikkahub.data.ai.context.isDebugDelegated
+import me.rerere.rikkahub.data.model.execution
+import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.chatInputs
@@ -69,7 +70,7 @@ internal class ConversationTurnCoordinator(
     private val acp: AcpTurnHost,
     private val diagnostics: ChatDiagnostics,
     private val postTurnCoordinator: PostTurnCoordinator,
-    private val turnApprovalHandler: (observerId: Uuid, isDelegatedTurn: Boolean) -> TurnApprovalHandler,
+    private val turnApprovalHandler: (observerId: Uuid) -> TurnApprovalHandler,
     private val refreshDiagnostics: (session: ConversationSession, phase: String?) -> Unit,
     private val ensureInitialized: suspend (ConversationSession) -> Unit,
     private val launchGenerationJob: (
@@ -182,7 +183,7 @@ internal class ConversationTurnCoordinator(
                 val receipt = queued.debugRequestId
                 val editReceipt = queued.editedBy
                 val source = session.committed.value
-                if (queued.isDelegated && (source.config?.acp != null ||
+                if (queued.diagnostic != null && (source.config?.acp != null ||
                         !diagnostics.beginQueued(queued, session.id, source.debugScopeKey(settings.localResources(source))))
                 ) {
                     diagnostics.progress(receipt, "authorization_changed", DebugExecution.CANCELLED)
@@ -202,8 +203,7 @@ internal class ConversationTurnCoordinator(
                         diagnostics.record(conversationId, "initial_flush_ok", "persisted", requestId = receipt ?: editReceipt)
                         runTurn(
                             session,
-                            debugRequestId = receipt,
-                            editRequestId = editReceipt,
+                            diagnostic = queued.diagnostic,
                             external = prepared,
                         )
                     }
@@ -221,8 +221,7 @@ internal class ConversationTurnCoordinator(
                     if (queued.answer) {
                         runTurn(
                             session,
-                            debugRequestId = receipt,
-                            editRequestId = editReceipt,
+                            diagnostic = queued.diagnostic,
                             firstSend = firstSend,
                         )
                     } else null
@@ -325,8 +324,9 @@ internal class ConversationTurnCoordinator(
         conversationId: Uuid,
         messageId: Uuid,
         expectedScope: String,
-        debugRequestId: String? = null,
+        diagnostic: DiagnosticDispatch? = null,
     ): Boolean {
+        val debugRequestId = diagnostic?.send
         val session = sessionManager.getOrCreate(conversationId)
         return startRegenerate(
             session = session,
@@ -346,21 +346,22 @@ internal class ConversationTurnCoordinator(
             ensureInitialized = ensureInitialized,
             requireTarget = { settingsStore.awaitLoaded().requireChatTarget(it) },
             runTurn = { targetSession, nodeId, confirmed ->
-                runTurn(targetSession, regenerateNodeId = nodeId, debugRequestId = debugRequestId, confirmed = confirmed)
+                runTurn(targetSession, regenerateNodeId = nodeId, diagnostic = diagnostic, confirmed = confirmed)
             },
             onDone = { emitGenerationDone(conversationId) },
             onError = { reportFailure(session, it, R.string.error_title_regenerate_message) },
         )
     }
 
-    fun continueFromBreakpoint(conversationId: Uuid, messageId: Uuid, debugRequestId: String? = null) {
+    fun continueFromBreakpoint(conversationId: Uuid, messageId: Uuid, diagnostic: DiagnosticDispatch? = null) {
+        val debugRequestId = diagnostic?.send
         val session = sessionManager.get(conversationId) ?: return
         val started = session.startBreakpointJob(messageId, { settingsStore.settingsFlow.value.selectedSource(it) }) { target ->
             val claim = session.claimReply()
             launchGenerationJob(conversationId, true) {
                 try {
                     clearResumeErrors(conversationId, messageId)
-                    runTurn(session, breakpoint = target, claim = claim, debugRequestId = debugRequestId)
+                    runTurn(session, breakpoint = target, claim = claim, diagnostic = diagnostic)
                     emitGenerationDone(conversationId)
                 } catch (e: Exception) {
                     reportFailure(session, e, R.string.error_title_generation)
@@ -414,7 +415,7 @@ internal class ConversationTurnCoordinator(
                             val replyId = claim.message.id
                             val requestId = diagnostics.continuation(conversationId, replyId)
                             diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
-                            runTurn(session, claim = claim, debugRequestId = requestId)
+                            runTurn(session, claim = claim, continuationReceipt = requestId)
                         }
                         receipt.complete(handled)
                         if (handled) emitGenerationDone(conversationId)
@@ -437,16 +438,14 @@ internal class ConversationTurnCoordinator(
         regenerateNodeId: Uuid? = null,
         breakpoint: UIMessage? = null,
         claim: ReplyClaim? = null,
-        debugRequestId: String? = null,
-        editRequestId: String? = null,
+        diagnostic: DiagnosticDispatch? = null,
+        continuationReceipt: String? = null,
         external: PreparedTurn? = null,
         firstSend: Boolean = false,
         confirmed: Conversation? = null,
     ): TurnOutcome {
         val conversationId = session.id
-        // A local approval may legitimately resume a delegated answer after a receipt was
-        // evicted. History can narrow executor capabilities, never authorize a new send.
-        val delegated = debugRequestId != null || editRequestId != null || claim?.delegatedInput() == true
+        val debugRequestId = diagnostic?.send ?: continuationReceipt
         val turnToken = diagnostics.nextTurnToken()
         return turnEngine.runTurn(
             session = session,
@@ -456,7 +455,6 @@ internal class ConversationTurnCoordinator(
             claim = claim,
             beforeBegin = { settingsStore.awaitLoaded() },
             confirmed = confirmed,
-            approvalHandler = turnApprovalHandler(conversationId, delegated),
             callbacks = object : TurnCallbacks {
                 override fun onTurnAccepted(turnId: String, stage: String) {
                     diagnostics.progress(debugRequestId, stage)
@@ -562,25 +560,26 @@ internal class ConversationTurnCoordinator(
             val inputs = settingsStore.settingsFlow.value.chatInputs(conversation)
             // A queued send can suspend in the initial flush. Do not let a changed target
             // inherit the receipt checked at dequeue. A user-approved continuation is a new claim.
-            if ((debugRequestId != null || editRequestId != null) && claim == null) {
-                check(diagnostics.isQueuedAuthorized(debugRequestId, editRequestId, session.id, conversation.debugScopeKey(inputs.resources))) {
+            if (diagnostic != null) {
+                check(diagnostics.isQueuedAuthorized(diagnostic.send, diagnostic.edit, session.id, conversation.debugScopeKey(inputs.resources))) {
                     "诊断授权范围已变化，请重新确认"
                 }
             }
+            val access = conversation.turnAccess(regenerateNodeId, claim, diagnostic)
             val turn = requestFactory.createContext(
                 inputs, conversation,
                 live = {
                     val settings = settingsStore.settingsFlow.value
                     val latest = session.committed.value
-                    if ((debugRequestId != null || editRequestId != null) && claim == null) {
-                        diagnostics.checkDispatch(latest, settings, debugRequestId, editRequestId)
+                    if (diagnostic != null) {
+                        diagnostics.checkDispatch(latest, settings, diagnostic.send, diagnostic.edit)
                     }
                     settings.liveTurn(latest, checkNotNull(conversation.config))
                 },
                 // Tool recall and handoff must use exactly the same cutoff as the backend.
                 regenerateNodeId = regenerateNodeId ?: claim?.node?.id,
                 replyId = { session.replyMessageId.value },
-                allowDelegation = !delegated,
+                allowDelegation = access.canDirect,
             )
             if (firstSend && turn.bindingIsCurrent()) {
                 settingsStore.update { it.rememberFirstSend(conversation.assistantId, turn.target) }
@@ -617,7 +616,7 @@ internal class ConversationTurnCoordinator(
                 turn.model.displayName
             }
             warnIfToolsUnavailable(turn, conversationId)
-            val executors = turn.executorsForTurn(delegated)
+            val executors = turn.executorsForTurn(!access.canDirect)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
@@ -631,6 +630,8 @@ internal class ConversationTurnCoordinator(
             }
             PreparedTurn(
                 backend = backend,
+                diagnostic = diagnostic != null,
+                approvalHandler = if (access.canDirect) turnApprovalHandler(conversationId) else NoOpTurnApprovalHandler,
                 senderName = senderName,
                 resumeTarget = turn.resumeTarget(executors),
                 reasoning = turn.options?.reasoning,
@@ -735,9 +736,20 @@ internal fun ChatDiagnostics.checkDispatch(chat: Conversation, settings: Setting
         isQueuedAuthorized(send, edit, chat.id, chat.debugScopeKey(resources))) { "诊断授权范围已变化，请重新确认" }
 }
 
-private fun ReplyClaim.delegatedInput(): Boolean {
-    val index = snapshot.messageNodes.indexOfFirst { it.id == node.id }
-    val question = snapshot.messageNodes.getOrNull(index - 1) ?: return false
-    val candidate = question.selectedCandidate ?: return question.currentMessage.isDebugDelegated
-    return candidate.inputOrigin is InputOrigin.Delegated
+/** Read the opening input of the actual reply, including an early regenerated node. The
+ * permission to dispatch *another* conversation never comes from an approval receipt. */
+internal class TurnAccess(val origin: InputOrigin?, diagnostic: Boolean) {
+    val canDirect = !diagnostic && origin == InputOrigin.User
+}
+
+internal fun Conversation.turnAccess(
+    regenerate: Uuid? = null, claim: ReplyClaim? = null, diagnostic: DiagnosticDispatch? = null,
+): TurnAccess {
+    val reply = regenerate ?: claim?.node?.id ?: replyNode?.id
+    val position = if (reply == null) messageNodes.size else messageNodes.indexOfFirst { it.id == reply }
+    val opening = messageNodes.getOrNull(position - 1)?.selectedCandidate
+    val continued = if (regenerate == null) messageNodes.getOrNull(position)?.selectedCandidate else null
+    val origin = opening?.inputOrigin.takeIf { continued == null ||
+        !continued.questionRemoved && continued.questionId == opening?.id }
+    return TurnAccess(origin, diagnostic != null || continued?.execution?.diagnostic == true)
 }

@@ -197,8 +197,8 @@ internal class ChatService(
         acp = AcpTurnHost { workspaceRepository.acpTarget(it) },
         diagnostics = diagnostics,
         postTurnCoordinator = postTurnCoordinator,
-        turnApprovalHandler = { observerId, isDelegated ->
-            crossSessionCoordinator.turnApprovalHandler(observerId, isDelegated)
+        turnApprovalHandler = { observerId ->
+            crossSessionCoordinator.turnApprovalHandler(observerId)
         },
         refreshDiagnostics = ::refreshDiagnostics,
         ensureInitialized = ::ensureInitialized,
@@ -525,9 +525,9 @@ internal class ChatService(
         when (action) {
             is ConversationAction.Send -> sendDelegated(id, action.parts, action.answer, checkNotNull(requestId))
             is ConversationAction.Regenerate -> {
-                turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)
+                turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId?.let { DiagnosticDispatch(it) })
             }
-            is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId)
+            is ConversationAction.Continue -> turnCoordinator.continueFromBreakpoint(id, action.messageId, requestId?.let { DiagnosticDispatch(it) })
             ConversationAction.ResumeQueue -> resumeInbox(id)
         }
     }
@@ -540,7 +540,7 @@ internal class ChatService(
     private suspend fun perform(id: Uuid, action: ConversationAction, requestId: String?): ActionResult {
         when (action) {
             is ConversationAction.Regenerate -> {
-                if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId)) {
+                if (!turnCoordinator.regenerateAtMessage(id, action.messageId, action.expectedScope, requestId?.let { DiagnosticDispatch(it) })) {
                     throw ConversationRejected.Stale("Conversation is busy or changed before regenerate")
                 }
             }
@@ -709,7 +709,7 @@ internal class ChatService(
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(content, answer, debugRequestId = debugRequestId)
+            session.inbox.enqueue(content, answer, diagnostic = DiagnosticDispatch(debugRequestId))
             diagnostics.progress(debugRequestId, "queued")
             dispatchInbox(conversationId)
         }

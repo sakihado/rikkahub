@@ -170,12 +170,14 @@ fun Conversation.startOriginalTurn(
     destination: ExecutionSource,
     approval: Boolean,
     breakpoint: Boolean,
+    diagnostic: Boolean = false,
 ): Pair<Conversation, SupplementTarget> {
     check(config?.acp == null)
     val position = messageNodes.indexOfFirst { it.id == nodeId }.let { if (it < 0) messageNodes.size else it }
     check(position > 0) { "Missing opening input" }
     val opening = messageNodes[position - 1]
-    val run = ExecutionStart(id, destination, position, branchKey(position))
+    val inherited = continuedId != null && messageNodes[position].selectedCandidate?.execution?.diagnostic == true
+    val run = ExecutionStart(id, destination, position, branchKey(position), diagnostic = diagnostic || inherited)
     val input = opening.selectedId
     val candidate = if (continuedId == null) {
         check(opening.selectedCandidate?.role == MessageRole.USER) { "Opening node is not a user input" }

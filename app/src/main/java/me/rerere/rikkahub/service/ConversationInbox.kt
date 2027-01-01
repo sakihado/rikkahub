@@ -26,6 +26,11 @@ sealed interface InboxItem {
     val id: Uuid
 }
 
+/** Typed at the authorized command boundary. A receipt lookup is never a permission check. */
+data class DiagnosticDispatch(val send: String?, val edit: String? = null) {
+    init { require(send != null || edit != null) }
+}
+
 /** 用户输入：等当前这一轮结束后各自开一轮 */
 data class QueuedMessage(
     override val id: Uuid = Uuid.random(),
@@ -34,13 +39,12 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
-    // Set only for an already-approved cross-conversation debug request.
-    val debugRequestId: String? = null,
-    // Editing does not make this a newly authorized remote execution, nor a personal input.
-    val editedBy: String? = null,
+    val diagnostic: DiagnosticDispatch? = null,
     internal val savedPersonal: Boolean = false,
 ) : InboxItem {
-    val isDelegated: Boolean get() = debugRequestId != null || editedBy != null
+    val debugRequestId get() = diagnostic?.send
+    val editedBy get() = diagnostic?.edit
+    val isDelegated get() = diagnostic != null
     internal fun durable(): QueuedInput? {
         if (!savedPersonal) return null
         check(!isDelegated && reply == null)
@@ -50,7 +54,7 @@ data class QueuedMessage(
 
 /** Capture provenance at submission, never infer authorship from a protocol role or display metadata. */
 internal fun QueuedMessage.asHistoryInput() = HistoryInput(
-    origin = (editedBy ?: debugRequestId)?.let { InputOrigin.Delegated(it) } ?: InputOrigin.User,
+    origin = diagnostic?.let { InputOrigin.Delegated(it.edit ?: it.send) } ?: InputOrigin.User,
     parts = parts,
     id = id,
 )
@@ -160,7 +164,7 @@ class ConversationInbox {
         parts: List<UIMessagePart>,
         answer: Boolean = true,
         reply: CompletableDeferred<String?>? = null,
-        debugRequestId: String? = null,
+        diagnostic: DiagnosticDispatch? = null,
     ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
@@ -171,7 +175,7 @@ class ConversationInbox {
                 parts = parts.toList(),
                 answer = answer,
                 reply = reply,
-                debugRequestId = debugRequestId,
+                diagnostic = diagnostic,
             ),
         )
     }
@@ -255,7 +259,8 @@ class ConversationInbox {
         mutableState.value = state.value.copy(
             items = state.value.items.map {
                 if (it.id == id) {
-                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false, editedBy = editor ?: previous.editedBy,
+                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false,
+                        diagnostic = editor?.let { DiagnosticDispatch(previous.debugRequestId, it) } ?: previous.diagnostic,
                         savedPersonal = previous.savedPersonal && editor == null)
                 } else {
                     it

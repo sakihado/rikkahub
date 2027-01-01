@@ -157,7 +157,7 @@ class ChatDiagnosticsTest {
         assertFalse(command.preview.contains("After input rules"))
         val sent = command.action as ConversationAction.Send
         assertEquals(listOf(UIMessagePart.Text("x {{user}}")), sent.parts)
-        assertEquals("x {{user}}", QueuedMessage(parts = sent.parts, debugRequestId = "d1").asUserMessage().toText())
+        assertEquals("x {{user}}", QueuedMessage(parts = sent.parts, diagnostic = DiagnosticDispatch("d1")).asUserMessage().toText())
     }
 
     @Test

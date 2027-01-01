@@ -232,7 +232,7 @@ class OriginalTurnTest {
 
     private suspend fun turn(
         setting: ProviderSetting = a, resume: Boolean = false, claim: ReplyClaim? = null, regenerate: Uuid? = null,
-        streaming: Boolean = transport != null || stream != null,
+        streaming: Boolean = transport != null || stream != null, diagnostic: Boolean = false,
     ): TurnOutcome = engine.runTurn(live, Uuid.random().toString(), regenerate,
         breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim,
     ) {
@@ -253,7 +253,8 @@ class OriginalTurnTest {
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
             AgentRequest(recorded, setting, messages, tools, stream = streaming, maxSteps = limit,
                 retry = retry, checkBinding = { validate() }) to hooks
-        }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) })
+        }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) },
+            diagnostic = diagnostic)
     }
 
     private fun scenario(question: String = "investigate", block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
@@ -971,6 +972,34 @@ class OriginalTurnTest {
         assertTrue(engine.resolveToolApproval(live, card.approvalId, approve) { completed(turn(claim = it)) })
         assertEquals(kept.input.parts, requests.last().last().parts)
         assertEquals(listOf(kept.input), reopen().originals.filterIsInstance<HistoryInput>())
+    }
+
+    @Test fun `diagnostic provenance restricts the exact answer through approval reopen and early regeneration`() = scenario("same") {
+        assertTrue(chat.turnAccess().canDirect)
+        tools = listOf(write(approval = true))
+        send = { if (it == 1) listOf(writeCall) else text("done") }
+        // Regenerating a personal question on behalf of a diagnostic must not rewrite its author.
+        assertTrue(turn(diagnostic = true) is TurnOutcome.AwaitingApproval)
+        reopen()
+        assertFalse(chat.turnAccess(claim = live.claimReply()).canDirect)
+        assertEquals(InputOrigin.User, chat.turnAccess().origin)
+        assertTrue(engine.resolveToolApproval(live, chat.pendingToolCalls.single().approvalId, approve) {
+            completed(turn(claim = it))
+        })
+        reopen()
+        assertFalse(chat.turnAccess().canDirect)
+        val sent = QueuedMessage(parts = text("same"), diagnostic = DiagnosticDispatch("receipt"))
+        live.commitQueuedMessage(sent)
+        assertFalse(chat.turnAccess().canDirect)
+        assertFalse(ContextHistory(chat).byId.getValue(sent.id).personalInput)
+        completed(turn())
+        reopen()
+        val delegatedReply = chat.replyNode!!.id
+        submit("same")
+        assertTrue(chat.turnAccess().canDirect)
+        assertFalse(chat.turnAccess(regenerate = delegatedReply).canDirect)
+        assertFalse(chat.turnAccess(diagnostic = DiagnosticDispatch("other")).canDirect)
+        assertTrue(runCatching { PendingSupplement(sent.asHistoryInput(), Uuid.random()) }.isFailure)
     }
 
     @Test fun `approval waits for all siblings and transfers supplements only to the exact successor`() = scenario {

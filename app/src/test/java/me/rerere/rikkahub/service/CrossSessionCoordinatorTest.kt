@@ -158,7 +158,7 @@ class CrossSessionCoordinatorTest {
         val h = TestHarness(backgroundScope).apply { initialize() }
         val target = h.coordinator.authorizeDiagnostics(h.observerId, h.targetId)!!
         val inbox = h.targetSession.inbox
-        inbox.enqueue(listOf(UIMessagePart.Text("before")), debugRequestId = "prior")
+        inbox.enqueue(listOf(UIMessagePart.Text("before")), diagnostic = DiagnosticDispatch("prior"))
         val item = inbox.state.value.messages.single()
         val prepared = h.propose("replace", """{"target":"$target","action":"edit_queued","itemId":"${item.id}","text":"new"}""")
         val request = prepared.metadata!!.getValue("debug_request_id").jsonPrimitive.content
@@ -512,7 +512,7 @@ class CrossSessionCoordinatorTest {
             assertEquals(true, dumpTool.metadata!!["debug_single_only"]!!.jsonPrimitive.boolean)
 
             // Auto-resolve via TurnApprovalHandler must NOT approve dump_request!
-            val approvalHandler = harness.coordinator.turnApprovalHandler(harness.observerId, isDelegatedTurn = false)
+            val approvalHandler = harness.coordinator.turnApprovalHandler(harness.observerId)
             assertFalse(approvalHandler.tryAutoResolve(harness.observerSession, listOf(dumpTool)))
             // Automatic consumption must fail!
             assertFalse(
@@ -767,7 +767,7 @@ class CrossSessionCoordinatorTest {
             val chat = observerSession.update {
                 it.withTestResponse(checkNotNull(settingsFlow.value.selectedSource(it)), listOf(call))
             }
-            val tool = coordinator.turnApprovalHandler(observerId, isDelegatedTurn = false)
+            val tool = coordinator.turnApprovalHandler(observerId)
                 .prepareReview(chat.pendingToolCalls.single())
             val review = LocalReview(call.id, checkNotNull(tool.metadata))
             observerSession.update { it.changeCandidate(chat.messageNodes.last().id) { candidate -> candidate.append(review) } }

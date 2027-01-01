@@ -18,6 +18,8 @@ data class ExecutionStart(
     val branchKey: String,
     override val id: Uuid = Uuid.random(),
     override val at: Instant = Clock.System.now(),
+    // A diagnostic may regenerate a *personal* question. Resuming this answer cannot lift that limit.
+    val diagnostic: Boolean = false,
 ) : HistoryOriginal
 
 /** The only salvaged preview is readable first-step text. Never a response or a breakpoint. */
