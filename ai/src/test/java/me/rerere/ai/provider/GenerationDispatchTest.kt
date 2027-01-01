@@ -268,6 +268,7 @@ class GenerationDispatchTest {
         val route = ProviderSetting.Google(apiKey = "test", useInteractionsApi = true, gatewayCompatibility = true)
         val manager = ProviderManager(io, null) { _, _ -> error("not an account") }
         manager.getProviderByType(route).generateText(route, input, params.copy(
+            builtInTools = emptySet(),
             customBody = listOf(CustomBody("toolConfig", JsonPrimitive("wrong"))),
         ))
     }
@@ -358,10 +359,13 @@ class GenerationDispatchTest {
                 apiKey = "k3",
                 useInteractionsApi = true,
                 clientCompat = profile,
+                customHeaders = listOf(CustomHeader("user-AGENT", "channel")),
             )
             manager.getProviderByType(googleCompat).listModels(googleCompat)
             assertEquals(ClientCompatRegistry.userAgentFor(profile), capturedHeaders.last()["User-Agent"])
-            manager.getProviderByType(googleCompat).generateText(googleCompat, input, sessionParams)
+            manager.getProviderByType(googleCompat).generateText(googleCompat, input, sessionParams.copy(
+                builtInTools = emptySet(), customHeaders = listOf(CustomHeader("USER-agent", "request")),
+            ))
             assertEquals(ClientCompatRegistry.userAgentFor(profile), capturedHeaders.last()["User-Agent"])
             assertTrue("contents" in checkNotNull(capturedBodies.last()))
         }

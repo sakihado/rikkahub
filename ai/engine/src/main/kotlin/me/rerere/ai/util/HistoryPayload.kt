@@ -3,6 +3,7 @@ package me.rerere.ai.util
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.provider.GoogleCompatibility
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.requestProtocol
@@ -31,9 +32,11 @@ class ReplayTarget(
     internal val generationOverrides: (TextGenerationParams) -> JsonObject,
     internal val nativeServer: (UIMessagePart.ServerTool, ProviderProtocol?, String?) -> Boolean,
     internal val chatReasoningIndices: (List<UIMessagePart>) -> Set<Int>,
+    private val googleToolFields: ((GoogleCompatibility, TextGenerationParams) -> JsonObject)? = null,
     openRouterDetails: (ProviderSetting.OpenAI) -> Boolean,
 ) {
-    internal val protocol = provider?.requestProtocol()
+    private val google = (provider as? ProviderSetting.Google)?.compatibility
+    internal val protocol = google?.protocol ?: provider?.requestProtocol()
     internal val thoughts = (provider as? ProviderSetting.Google)?.let {
         ThoughtReplayContext(googleOrigin(it), it.crossChannelThoughtPolicy)
     }
@@ -46,7 +49,7 @@ class ReplayTarget(
         params?.model?.supportsFunctions != false,
         params == null || Modality.IMAGE in params.model.inputModalities,
         chatThoughts, useReasoningDetails,
-        provider !is ProviderSetting.Google || provider.compatibility.allowsNativeServerHistory, thoughts,
+        google?.allowsNativeServerHistory != false, thoughts,
     )
     internal val thoughtKeys = when (protocol) {
         ProviderProtocol.OPENAI_RESPONSES -> setOf("reasoning_id", "encrypted_content")
@@ -55,6 +58,12 @@ class ReplayTarget(
         ProviderProtocol.GOOGLE_INTERACTIONS -> setOf("interactions_signature")
         ProviderProtocol.GOOGLE_GENERATE_CONTENT -> setOf("thoughtSignature", "signature_origin", "is_thought", "google_signature_only")
         null -> emptySet()
+    }
+
+    /** Only full requests pay for tool declarations; never price a Google request as generic tools. */
+    internal fun toolDeclarations(params: TextGenerationParams): JsonObject? = google?.let {
+        val encode = requireNotNull(googleToolFields) { "Google measurement requires the protocol adapter" }
+        encode(it, params)
     }
 }
 

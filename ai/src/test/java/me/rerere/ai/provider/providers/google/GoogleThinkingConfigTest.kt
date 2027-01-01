@@ -72,14 +72,5 @@ class GoogleThinkingConfigTest {
     private fun invokeBuildRequestBody(
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): JsonObject {
-        val method = GoogleProvider::class.java.getDeclaredMethod(
-            "buildCompletionRequestBody",
-            List::class.java,
-            TextGenerationParams::class.java,
-            ProviderSetting.Google::class.java,
-        )
-        method.isAccessible = true
-        return method.invoke(provider, messages, params, ProviderSetting.Google()) as JsonObject
-    }
+    ): JsonObject = provider.buildCompletionRequestBody(messages, GoogleRequestOptions(ProviderSetting.Google(), params))
 }

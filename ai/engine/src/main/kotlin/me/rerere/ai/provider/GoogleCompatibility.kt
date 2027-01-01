@@ -40,15 +40,16 @@ class GoogleCompatibility internal constructor(setting: ProviderSetting.Google) 
     val options = when (profile) {
         ClientCompatProfile.ANTIGRAVITY -> setting.antigravityTools ?: conservative
         ClientCompatProfile.DSH -> setting.dshTools ?: conservative
-        else -> setting.normalTools ?: when {
-            protocol == ProviderProtocol.GOOGLE_INTERACTIONS -> native
-            else -> when (setting.builtInToolCompatMode) {
-                GoogleBuiltInToolCompatMode.STANDARD -> native
-                GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG -> native.copy(encoding = GoogleToolEncoding.SNAKE_CASE)
-                GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS -> conservative
-            }
-        }
+        else -> setting.normalTools ?: legacyOptions(setting.builtInToolCompatMode)
     }
+
+    private fun legacyOptions(mode: GoogleBuiltInToolCompatMode): GoogleToolOptions = when {
+        protocol == ProviderProtocol.GOOGLE_INTERACTIONS -> native
+        mode == GoogleBuiltInToolCompatMode.PREFER_FUNCTION_TOOLS -> conservative
+        mode == GoogleBuiltInToolCompatMode.SNAKE_CASE_TOOL_CONFIG -> native.copy(encoding = GoogleToolEncoding.SNAKE_CASE)
+        else -> native
+    }
+
     val allowsMixedTools = options.policy == GoogleToolPolicy.NATIVE_MIXED
 
     // Vertex standard accepts mixed tools without this opt-in and may reject the opaque
@@ -58,4 +59,14 @@ class GoogleCompatibility internal constructor(setting: ProviderSetting.Google) 
             (!setting.vertexAI || it != GoogleToolEncoding.STANDARD)
     }
     val allowsNativeServerHistory = !simulated || allowsMixedTools
+    val allowsCachedContent = !simulated && protocol == ProviderProtocol.GOOGLE_GENERATE_CONTENT
+
+    /** The caller owns tool selection. Never silently drop one category at dispatch. */
+    fun validateTools(params: TextGenerationParams) {
+        require(params.tools.isEmpty() || params.model.supportsFunctions) { "Model does not support function tools" }
+        require(protocol.builtIns.containsAll(params.builtInTools)) { "Unsupported Google built-in tool" }
+        require(params.tools.isEmpty() || params.builtInTools.isEmpty() || allowsMixedTools) {
+            "This Google connection does not allow mixing function and built-in tools"
+        }
+    }
 }

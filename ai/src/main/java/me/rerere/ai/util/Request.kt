@@ -111,7 +111,7 @@ internal fun ProviderSetting?.generationReserved(): Set<String> = when (this) {
     is ProviderSetting.ChatGPT -> CODEX_CAPABILITIES.reserved
     is ProviderSetting.Grok -> GROK_CAPABILITIES.reserved
     is ProviderSetting.Claude -> messagesReservedFields
-    is ProviderSetting.Google -> googleReservedFields
+    is ProviderSetting.Google -> compatibility.googleReservedFields
     null -> emptySet()
 }
 

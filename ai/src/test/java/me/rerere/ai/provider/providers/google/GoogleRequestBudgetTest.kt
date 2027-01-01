@@ -2,6 +2,18 @@ package me.rerere.ai.provider.providers.google
 
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.GoogleToolEncoding
+import me.rerere.ai.provider.GoogleToolOptions
+import me.rerere.ai.provider.GoogleToolPolicy
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.CustomHeader
@@ -13,6 +25,7 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.util.AndroidRequestFiles
 import me.rerere.ai.util.measurementPayload
+import me.rerere.ai.util.replayPayload
 import me.rerere.ai.util.replayTarget
 import me.rerere.ai.util.requestBodyLimitBytes
 import okhttp3.OkHttpClient
@@ -27,6 +40,79 @@ import java.io.File
 import java.io.IOException
 
 class GoogleRequestBudgetTest {
+    @Test
+    fun `second request charges the actual search envelopes and local signature only when sent`() = runTest {
+        val anti = simulatedGoogle()
+        val dsh = anti.copy(clientCompat = ClientCompatProfile.DSH,
+            dshTools = GoogleToolOptions(GoogleToolPolicy.NATIVE_MIXED, GoogleToolEncoding.SNAKE_CASE))
+        val model = Model("demo", abilities = listOf(ModelAbility.TOOL))
+        val pad = "x".repeat(8192)
+        for (stream in listOf(false, true)) for (route in listOf(anti, dsh)) {
+            val small = mixedRound(route, stream, signature = "s", result = "r", model = model)
+            val signed = mixedRound(route, stream, signature = "s$pad", result = "r", model = model)
+            val text = mixedRound(route, stream, signature = "s", result = "r$pad", model = model)
+            fun growth(round: MixedRound, expected: Long) {
+                assertEquals(small.measured.first(), round.measured.first())
+                assertEquals(small.packets.first().bytes, round.packets.first().bytes)
+                val delta = round.packets.last().bytes - small.packets.last().bytes
+                assertEquals(expected, delta)
+                assertEquals(delta, round.measured.last() - small.measured.last())
+            }
+            growth(signed, pad.length * 3L)
+            growth(text, pad.length.toLong())
+            fun tokens(round: MixedRound) = round.second.messages.last().parts
+                .filterIsInstance<UIMessagePart.ServerTool>().single().replayPayload(tokensOnly = true)
+            assertEquals(tokens(small), tokens(signed))
+            assertTrue(pad in tokens(text).second)
+
+            val foreign = route.copy(apiKey = "different")
+            val wire = GoogleWire()
+            suspend fun downgraded(round: MixedRound): Pair<Long, Long> {
+                val step = round.second
+                val view = step.measurementPayload(foreign.replayTarget(step.params))
+                val packet = wire.send(foreign, step.messages, step.params, stream)
+                assertTrue("Historical server tool evidence" in packet.body.toString())
+                return packet.bytes to view.bodyBytes(AndroidRequestFiles, exact = true)
+            }
+            val base = downgraded(small)
+            assertEquals(base, downgraded(signed))
+            assertEquals(base.first + pad.length to base.second + pad.length, downgraded(text))
+        }
+    }
+
+    @Test
+    fun `body estimate follows actual declarations encoding and allowed custom fields only`() = runTest {
+        val wire = GoogleWire()
+        val route = simulatedGoogle()
+        val messages = listOf(UIMessage.user("test"))
+        val model = Model("demo", abilities = listOf(ModelAbility.TOOL))
+        val plain = TextGenerationParams(model)
+        val large = "X".repeat(8192)
+        val tool = Tool("read", "test", parameters = {
+            InputSchema.Obj(buildJsonObject { put("param", buildJsonObject { put("format", large); put("type", "string") }) })
+        }) { error("not called") }
+        val mixed = plain.copy(tools = listOf(tool), builtInTools = setOf(BuiltInTools.Search))
+        suspend fun sample(setting: ProviderSetting.Google, params: TextGenerationParams): Pair<Long, Long> {
+            val payload = StepRequest(messages, params).measurementPayload(setting.replayTarget(params))
+            val packet = wire.send(setting, messages, params)
+            return packet.bytes to payload.bodyBytes(AndroidRequestFiles, exact = true)
+        }
+        val none = sample(route, plain)
+        val native = sample(route, mixed)
+        assertTrue(native.first - none.first in 1L..1000L) // generateContent omits unsupported schema keywords
+        val snake = route.copy(antigravityTools = GoogleToolOptions(GoogleToolPolicy.NATIVE_MIXED, GoogleToolEncoding.SNAKE_CASE))
+        for ((bytes, estimate) in listOf(native, sample(route, mixed.copy(tools = emptyList())),
+            sample(route, mixed.copy(builtInTools = emptySet())), sample(snake, mixed))) {
+            assertEquals(bytes - none.first, estimate - none.second)
+        }
+        val blocked = listOf("toolConfig", "TOOL_CONFIG", "cached_content", "cachedContent", "contents", "tools")
+            .map { CustomBody(it, JsonPrimitive(large)) }
+        assertEquals(native, sample(route, mixed.copy(customBody = blocked)))
+        val selected = sample(route, mixed.copy(customBody = blocked + CustomBody("custom", JsonPrimitive(large))))
+        assertTrue(selected.first - native.first > large.length)
+        assertEquals(selected.first - native.first, selected.second - native.second)
+    }
+
     @Test
     fun `resolve from originals only and share live file handles within the actual resource owner`() = runTest {
         val posted = mutableListOf<String>()

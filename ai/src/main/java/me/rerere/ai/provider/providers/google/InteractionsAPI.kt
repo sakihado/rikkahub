@@ -13,13 +13,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
@@ -105,10 +103,11 @@ internal class InteractionsAPI(
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
+        val options = GoogleRequestOptions(providerSetting, params)
         val history = providerSetting.requestHistory(messages, params)
         val binding = fileManager.forDispatch(providerSetting)
         val body = fileManager.prepareRequestBody(binding, history, params, if (stream) TAG else null) {
-            buildRequestBody(it, params, stream)
+            buildRequestBody(it, options, stream)
         }
         return authorize(binding, binding.generationRequest(providerSetting.interactionsUrl(), params, body))
             .also { checkGoogleBinding() }
@@ -116,9 +115,10 @@ internal class InteractionsAPI(
 
     internal fun buildRequestBody(
         messages: List<UIMessage>,
-        params: TextGenerationParams,
+        options: GoogleRequestOptions,
         stream: Boolean,
     ): JsonObject = buildJsonObject {
+        val params = options.params
         put("model", params.model.modelId)
         put("stream", stream)
         put("store", false)
@@ -150,35 +150,9 @@ internal class InteractionsAPI(
             }
         }
 
-        // Interactions API 的 tools 是扁平数组，函数工具和内置工具写在同一个 key 下
-        val useFunctionTools = params.functionTools.isNotEmpty()
-        val builtInTools = params.builtInTools.mapNotNull { builtInTool ->
-            when (builtInTool) {
-                BuiltInTools.Search -> "google_search"
-                BuiltInTools.UrlContext -> "url_context"
-                else -> null
-            }
-        }
-        if (useFunctionTools || builtInTools.isNotEmpty()) {
-            putJsonArray("tools") {
-                if (useFunctionTools) {
-                    params.functionTools.forEach { tool ->
-                        add(buildJsonObject {
-                            put("type", "function")
-                            put("name", tool.name)
-                            put("description", tool.description)
-                            put("parameters", json.encodeToJsonElement(tool.parameters()))
-                        })
-                    }
-                }
-                builtInTools.forEach { type ->
-                    add(buildJsonObject { put("type", type) })
-                }
-            }
-        }
-
+        options.tools.forEach { (key, value) -> put(key, value) }
         // safety_settings 只在 Vertex 上可用，Gemini API 的 Interactions 会直接拒绝该参数
-    }.withGenerationOptions(params)
+    }.withGenerationOptions(options.params, options.reserved)
 
     internal fun buildInput(messages: List<UIMessage>): JsonArray = buildJsonArray {
         messages

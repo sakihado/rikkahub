@@ -15,7 +15,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -25,14 +24,11 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.provider.BuiltInTools
-import me.rerere.ai.provider.GoogleToolEncoding
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
-import me.rerere.ai.provider.ProviderCapabilities
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -84,11 +80,6 @@ import okhttp3.RequestBody
 import org.apache.commons.text.StringEscapeUtils
 
 private const val TAG = "GoogleProvider"
-
-// https://ai.google.dev/api/generate-content — avoid mixed-tool and cached-context overrides.
-private val GATEWAY_FIELDS = setOf("toolconfig", "tool_config", "cachedcontent", "cached_content")
-internal val ProviderSetting.Google.googleReservedFields: Set<String>
-    get() = if (compatibility.simulated) GATEWAY_FIELDS else emptySet()
 
 internal fun JsonObject.checkPromptFeedback() {
     val reason = (this["promptFeedback"] as? JsonObject)?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
@@ -303,10 +294,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         params: TextGenerationParams,
         stream: Boolean,
     ): Request {
+        val options = GoogleRequestOptions(setting, params)
         val history = setting.requestHistory(messages, params)
         val binding = fileManager.forDispatch(setting)
         val body = fileManager.prepareRequestBody(binding, history, params, if (stream) TAG else null) {
-            buildCompletionRequestBody(it, params, setting)
+            buildCompletionRequestBody(it, options)
         }
         val method = if (stream) "streamGenerateContent" else "generateContent"
         val prefix = if (setting.vertexAI) "publishers/google/" else ""
@@ -323,11 +315,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         return HttpException(enhanceGoogleErrorMessage(detail.message ?: raw), detail.code)
     }
 
-    private fun buildCompletionRequestBody(
+    internal fun buildCompletionRequestBody(
         messages: List<UIMessage>,
-        params: TextGenerationParams,
-        providerSetting: ProviderSetting.Google,
+        options: GoogleRequestOptions,
     ): JsonObject = buildJsonObject {
+        val params = options.params
         // System message if available
         val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
         if (systemMessage != null && !params.model.outputModalities.contains(Modality.IMAGE)) {
@@ -357,79 +349,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             googleReasoning(params).forEach { (key, value) -> put(key, value) }
         })
 
-        // Contents (user messages)
-        val capabilities = ProviderCapabilities.resolve(providerSetting, params.model)
-        val replayContext = ThoughtReplayContext(providerSetting.thoughtSignatureOrigin(), capabilities.thoughtPolicy)
-        put(
-            "contents",
-            buildContents(messages, replayContext)
-        )
-
-        // Client function tools and model built-in tools share the same array.
-        val useFunctionTools = params.functionTools.isNotEmpty()
-        val native = capabilities.allowedBuiltIns(params.builtInTools, useFunctionTools)
-        val useBuiltInTools = native.isNotEmpty()
-        if (useFunctionTools || useBuiltInTools) {
-            putJsonArray("tools") {
-                if (useFunctionTools) {
-                    add(buildJsonObject {
-                        putJsonArray("functionDeclarations") {
-                            params.functionTools.forEach { tool ->
-                                add(buildJsonObject {
-                                    put("name", JsonPrimitive(tool.name))
-                                    put("description", JsonPrimitive(tool.description))
-                                    put(
-                                        key = "parameters",
-                                        element = json.encodeToJsonElement(tool.parameters())
-                                            .removeElements(
-                                                listOf(
-                                                    "const",
-                                                    "exclusiveMaximum",
-                                                    "exclusiveMinimum",
-                                                    "format",
-                                                    "additionalProperties",
-                                                    "propertyNames",
-                                                    "enum",
-                                                )
-                                            )
-                                    )
-                                })
-                            }
-                        }
-                    })
-                }
-                if (useBuiltInTools) {
-                    native.forEach { builtInTool ->
-                        when (builtInTool) {
-                            BuiltInTools.Search -> {
-                                add(buildJsonObject {
-                                    put("googleSearch", buildJsonObject {})
-                                })
-                            }
-
-                            BuiltInTools.UrlContext -> {
-                                add(buildJsonObject {
-                                    put("urlContext", buildJsonObject {})
-                                })
-                            }
-
-                            else -> {}
-                        }
-                    }
-                }
-            }
-        }
-        if (useFunctionTools && useBuiltInTools) {
-            when (capabilities.google?.toolConfigEncoding) {
-                GoogleToolEncoding.STANDARD -> put("toolConfig", buildJsonObject {
-                    put("includeServerSideToolInvocations", true)
-                })
-                GoogleToolEncoding.SNAKE_CASE -> put("tool_config", buildJsonObject {
-                    put("include_server_side_tool_invocations", true)
-                })
-                null -> Unit
-            }
-        }
+        put("contents", buildContents(messages, options.thoughts))
+        options.tools.forEach { (key, value) -> put(key, value) }
 
         // Safety Settings
         putJsonArray("safetySettings") {
@@ -454,7 +375,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("threshold", "OFF")
             })
         }
-    }.withGenerationOptions(params, providerSetting.googleReservedFields)
+    }.withGenerationOptions(options.params, options.reserved)
 
     private fun commonRoleToGoogleRole(role: MessageRole): String {
         return when (role) {

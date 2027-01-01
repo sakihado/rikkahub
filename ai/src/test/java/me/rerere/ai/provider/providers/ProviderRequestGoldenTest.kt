@@ -19,6 +19,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.google.GoogleProvider
+import me.rerere.ai.provider.providers.google.GoogleRequestOptions
 import me.rerere.ai.provider.providers.google.InteractionsAPI
 import me.rerere.ai.provider.providers.google.thoughtSignatureOrigin
 import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
@@ -117,8 +118,6 @@ class ProviderRequestGoldenTest {
     @Test
     fun `minimal or budget and implicit auto follow the chosen Google protocol`() {
         val google = GoogleProvider(client)
-        val build = google.javaClass.getDeclaredMethod("buildCompletionRequestBody", List::class.java,
-            TextGenerationParams::class.java, ProviderSetting.Google::class.java).apply { isAccessible = true }
         for (model in listOf("gemini-3-pro-preview", "gemini-2.5-flash")) {
             val p = params(model)
             val setting = ProviderSetting.Google(useInteractionsApi = false)
@@ -127,12 +126,12 @@ class ProviderRequestGoldenTest {
             val interactions = other.reasoningOptions(p)
             for ((level, projected) in preview.requests) {
                 val selected = p.copy(reasoningLevel = level)
-                val body = build.invoke(google, emptyList<UIMessage>(), selected, setting) as JsonObject
+                val body = google.buildCompletionRequestBody(emptyList(), GoogleRequestOptions(setting, selected))
                 val config = (body.getValue("generationConfig") as JsonObject).getValue("thinkingConfig") as JsonObject
                 val actual = config.filterKeys { it != "includeThoughts" }.mapKeys { "generationConfig.thinkingConfig.${it.key}" }
                     .mapValues { (it.value as JsonPrimitive).content }
                 assertEquals(actual, projected.fields)
-                val encoded = InteractionsAPI(client).buildRequestBody(emptyList(), selected, false)
+                val encoded = InteractionsAPI(client).buildRequestBody(emptyList(), GoogleRequestOptions(other, selected), false)
                 val value = (encoded["generation_config"] as JsonObject)["thinking_level"] as? JsonPrimitive
                 assertEquals(value?.content, interactions.requests.getValue(level).fields["generation_config.thinking_level"])
             }
@@ -183,12 +182,6 @@ class ProviderRequestGoldenTest {
     @Test
     fun generateContent() {
         val api = GoogleProvider(client)
-        val build = api.javaClass.getDeclaredMethod(
-            "buildCompletionRequestBody",
-            List::class.java,
-            TextGenerationParams::class.java,
-            ProviderSetting.Google::class.java,
-        ).apply { isAccessible = true }
         val settings = ProviderSetting.Google(id = Uuid.parse("00000000-0000-4000-8000-000000000011"))
         val file = GoogleFileDataMetadata(fileUri = "https://example.invalid/files/doc", mimeType = "application/pdf")
         val signature = GoogleThoughtMetadata("signed-call", settings.thoughtSignatureOrigin())
@@ -196,7 +189,7 @@ class ProviderRequestGoldenTest {
             call.copy(metadata = signature.toMetadata()),
             attachment = UIMessagePart.Document("fixture.pdf", "fixture.pdf", "application/pdf", file.toMetadata()),
         )
-        verify("generate-content", build.invoke(api, messages, params("gemini-3-pro-preview"), settings) as JsonObject)
+        verify("generate-content", api.buildCompletionRequestBody(messages, GoogleRequestOptions(settings, params("gemini-3-pro-preview"))))
     }
 
     @Test
@@ -205,7 +198,8 @@ class ProviderRequestGoldenTest {
             UIMessagePart.Reasoning("check", metadata = GoogleInteractionsMetadata("signed-thought").toMetadata()),
             call.copy(metadata = GoogleInteractionsMetadata("signed-call").toMetadata()),
         )
-        val body = InteractionsAPI(client).buildRequestBody(messages, params("gemini-3-pro-preview"), stream = true)
+        val options = GoogleRequestOptions(ProviderSetting.Google(useInteractionsApi = true), params("gemini-3-pro-preview"))
+        val body = InteractionsAPI(client).buildRequestBody(messages, options, stream = true)
         verify("interactions", body)
     }
 

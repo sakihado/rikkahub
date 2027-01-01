@@ -72,6 +72,27 @@ class QuotaQueryRunnerTest {
     }
 
     @Test
+    fun `quota headers respect Google simulation only and keep the last explicit credentials`() = runTest {
+        val dsh = ClientCompatProfile.DSH
+        val query = QuotaQuery(enabled = true, headers = listOf(
+            CustomHeader(" User-AGENT ", "query"), CustomHeader("Authorization", "first"),
+            CustomHeader("authorization", "Bearer {{apiKey}}"),
+        ))
+        val manager = ProviderManager(client("""{"data":{"total_usage":3}}"""), null) { _, _ -> error("not an account") }
+        for (route in listOf(
+            ProviderSetting.Google(apiKey = "fixture", quotaQuery = query, clientCompat = dsh),
+            ProviderSetting.Claude(apiKey = "fixture", quotaQuery = query, clientCompat = dsh),
+            ProviderSetting.OpenAI(apiKey = "fixture", quotaQuery = query, clientCompat = dsh),
+        )) {
+            captured = null
+            manager.getProviderByType(route).getQuota(route)
+            val expected = if (route is ProviderSetting.Google) ClientCompatRegistry.userAgentFor(dsh) else "query"
+            assertEquals(listOf(expected), captured!!.headers("User-Agent"))
+            assertEquals(listOf("Bearer fixture"), captured!!.headers("Authorization"))
+        }
+    }
+
+    @Test
     fun `post query sends rendered json body`() = runTest {
         val setting = ProviderSetting.OpenAI(baseUrl = "https://api.example.com/v1")
         val query = QuotaQuery(

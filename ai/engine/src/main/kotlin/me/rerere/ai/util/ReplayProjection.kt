@@ -246,14 +246,26 @@ internal fun ReplayTarget.projectMessage(
     if (annotations.isNotEmpty()) {
         val evidence = slots.indices.filter { parts[slots[it]] is UIMessagePart.ServerTool && result[it] is UIMessagePart.Text }
         if (evidence.isNotEmpty()) {
-            val links = annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().filter { link ->
-                val scope = citationScope(link) ?: return@filter false
-                evidence.any { slots[it] in scope } && link.url.startsWith("https://") &&
-                    result.none { it is UIMessagePart.Text && link.url in it.text }
-            }.distinctBy { it.url }
-            if (links.isNotEmpty()) {
-                val sources = links.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }
-                result.add(UIMessagePart.Text(sources, toolText = ToolText.Evidence(0, estimateTextTokens(sources))))
+            // Google flushes local results at the end of each model step. Appending sources to
+            // the reply can invent another model turn *after* those results. Keep each citation
+            // inside its own downgraded search evidence, without shifting call/tail positions.
+            val links = annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>().mapNotNull { link ->
+                val scope = citationScope(link) ?: return@mapNotNull null
+                val index = evidence.firstOrNull { slots[it] in scope } ?: return@mapNotNull null
+                if (!link.url.startsWith("https://") || result.any { it is UIMessagePart.Text && link.url in it.text })
+                    return@mapNotNull null
+                link to index.takeIf { google }
+            }.distinctBy { it.first.url }.groupBy({ it.second }, { it.first })
+            for ((index, group) in links) {
+                val sources = group.joinToString("\n", "[Historical sources]\n") { "${it.title}: ${it.url}" }
+                val tokens = estimateTextTokens(sources)
+                if (index == null) {
+                    result.add(UIMessagePart.Text(sources, toolText = ToolText.Evidence(0, tokens)))
+                } else {
+                    val text = result[index] as UIMessagePart.Text
+                    val cost = text.toolText as ToolText.Evidence
+                    result[index] = text.copy(text = "${text.text}\n$sources", toolText = cost.copy(result = cost.result + tokens))
+                }
             }
         }
     }
