@@ -12,7 +12,7 @@
 
 - **配置与选路**：`ProviderSetting` 按连接类型解析 `effectiveClientCompat`。旧数据未存 `clientCompat` 时，`restrictedResponses`、`messagesCompatibility`、`gatewayCompatibility` 分别对应 Codex、Claude Code、Antigravity。账号与 Vertex 不启用这组模拟。看 `requestProtocol()`、`requestPath`、`messagesCompatActive`、`GoogleCompatibility` 判断最终约束，不直接读某个原始字段。
 - **标识与会话**：`ClientCompat.kt` 集中维护版本和客户端特征。`effectiveHeaders` 合并静态头，Google 模拟固定客户端身份；其余同名头按请求级、渠道级、模式默认值的优先级处理；`configureSessionHeaders` 单独处理会话标识，保留显式同名头。模型列表也可能有客户端标识，不能由此推断它带了聊天会话或使用生成接口。
-- **请求内容**：看 `ResponseAPI` 的 `ResponsesEndpoint` 与 `responseCapabilities()`、`ClaudeProvider` 的系统块与缓存、`GoogleTools.kt` 的工具组合。Google 通过 `toolFields` 同时编码和计量工具声明与调用限制，混用标识由协议决定。`Request.kt` 的 `generationOverrides` 按实际协议过滤自定义参数，不能用自定义正文替换模型、历史或工具表。改变出站字段时同步核对 `MeasurementPayload` 和 `InputObservation`，避免预算仍按原设置计算。
+- **请求内容**：看 `ResponseAPI` 的 `ResponsesEndpoint` 与 `responseCapabilities()`、`ClaudeProvider` 的系统块与缓存、`GoogleTools.kt` 的工具组合。Google 通过 `toolFields` 同时编码和计量工具声明与调用限制，混用标识由 `GoogleCompatibility` 的有效协议与编码决定。`withToolOptions` 只修改当前模式覆盖；[聊天如何组合](../docs/mechanisms/provider.md#google-搜索与函数工具如何配合)由 Runtime 的 `resolveTools` 决定。`Request.kt` 的 `generationOverrides` 按实际协议过滤自定义参数，不能用自定义正文替换模型、历史或工具表。改变出站字段时同步核对 `MeasurementPayload` 和 `InputObservation`，避免预算仍按原设置计算。
 - **离线验证**：`GenerationDispatchTest`、`RequestHeadersTest` 检查模型发现和生成的实际请求；`LocalExecutionTargetTest` 从模型覆盖走到最终路径和报文。切换模式前后同时核对保存值、有效能力和出站结果。拦截器能验证客户端发了什么，不能证明某个网关会接受。
 
 ## Provider 身份验证

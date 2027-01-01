@@ -12,7 +12,9 @@
 | 首发偏好何时记录 | `ConversationTurnCoordinator.sendQueuedMessage` → `commitQueuedMessage` → `runTurn` 绑定后 `rememberFirstSend`；不从回复或后续选择反推 |
 | 空闲维护和单条摘要 | `SessionContext.kt` 中 `manualPlan` → `MaintenancePreview.requireApproval`；`compressionContext` → `dispatchCompression`，同 `HandoffBudget` 使用 `prepareCompressionStep` |
 | 保存的协议和实际报文不同 | `ProviderConfigure` → 各 API Key 类型的 `effectiveClientCompat` → `requestProtocol()` / `ProviderCapabilities`。核对[客户端标识与参数合并](../../ai/README.md#客户端兼容模式)，追到最终 URL、系统提示和正文 |
-| 选了搜索却没有工具 | `ConversationChoices.kt` 的 `choose` 在实际换模时用 `withSearchDefault` 更新默认，最终看 `ConversationOptions.exposed`。外部工具查 `ChatToolFactory` 与 `searchTools`，内置声明查 `ChatTurnContext.chatParams` 与 `allowedBuiltIns`，撤权查 `LocalTurnScope.searchCurrent` |
+| 选了搜索却没有工具 | `ConversationChoices.choose` 换模时用 `withSearchDefault` 更新默认；`ConversationConfig.chatTools` → Runtime `resolveTools` → `ChatRequestFactory.createContext` → `SessionCollaboration.executors` → `ToolResolution.checkExecutors`。外部搜索看 `ChatToolFactory`，Google 组合看 `GoogleCompatibility` 与 `toolFields`。 |
+| [仅搜索与分离请求](../mechanisms/provider.md#google-搜索与函数工具如何配合) | `ChatSendController.decide` 或 `ConversationRoutes.sendAction` → `Send.searchOnly` → `QueuedInput` → `HistoryInput` → `turnAccess`。分离查 `modelSearchTool`、`LocalTurnScope.searchCurrent`、`GenerationBinding` 与 `UsageSource.MODEL_SEARCH`。 |
+| 预览与运行不一致 | `SearchPicker`、`PresetPreview.Impact`、`RunningExecution.search` → `PublicOptions` 的 `nextSearch` / `runningSearch`。核对 `streamHints` → `options_changed` → Web `useConversationOptions`，不在前端重算策略。 |
 | 升级与备份恢复 | `RikkaHubApp` → `upgradeHistory` / `BackupManager.stageRestore` → `validateHistoryCopy` → `AppDatabaseFactory.staged` → `Migration_41_42` → `PendingRestore`。用 `FrozenHistoryTest`、`HistoryUpgradeTest` 对照原库和备份。 |
 | 已有会话间的单层委派 | `ConversationTurnCoordinator.runTurn` → `Conversation.turnAccess` → `SessionCollaboration.executors`。沿 `ConversationSession.controlledCall` 查 A 的已提交派发，沿 `SessionCollaboration.deliver` → `ConversationSession.acceptInput` 查 B 的接收。 |
 | 委派回报与撤权 | `TurnEngine` → `SessionCollaboration.settled`，按 `CollaborationHistory` 核对已保存终态，`CollaborationShell` 关联实际后台调用。`SessionCollaboration.dispatch/receive` 与 `ChatService.dispatchInbox` 共用执行槽；`historyChanged` 核对接管、分支失效和停止。`SessionCollaborationTest` 对照发包、审批、写失败、乱序回报和撤权。 |
@@ -49,6 +51,8 @@
 | 想复核什么 | 从哪里看、对照什么 |
 | --- | --- |
 | 选路与兼容 | `LocalExecutionTargetTest`、`GenerationDispatchTest`、`ConversationConfigTest`：对照已保存选择、真实分发和出站工具声明，不在测试里先指定预期编码器。 |
+| Google 输入与恢复 | `SettingsStoreTest` 对照旧设置、模型覆盖、备份暂存应用与重开；`ChatSendControllerTest`、`ConversationStreamTest`、`WebSettingsTest` 检查仅搜索、同版本刷新和诊断白名单。`ConversationCheckpointPersistenceTest` 验排队事务与重开。 |
+| Google 搜索与函数 | `ToolResolutionTest`、`GoogleToolCombinationTest` 对照无函数、两种传输、第二包与签名。`CollaborationServiceTest` 的 G06 九组在普通、Antigravity、DSH 各切三种组合，从 Android 发送决策和 Web 消息映射进入 `ChatService`，检查 HTTP、来源、审批、文件、落库及用量；同类另验无来源、隔离、撤权、停止迟到和重试。替换的是外部模型与工具环境，不代替 UI 操作、设备或真实渠道验收。 |
 | 回放与体积 | `ProtocolReplayBudgetTest`、`ReplayContinuityTest`、`GoogleRequestBudgetTest`：同协议不同渠道 A → B → B → A，检查私有材料、证据配对和最终报文的体积变化。 |
 | 中断、重开与换目标 | `OriginalTurnTest` 走正式 `TurnEngine.runTurn` 和文件 SQLite，核对手动接手、审批、反序回执和重新生成；`AcpTurnHostTest` 走原生观察。`TurnEngineTest` 中 `selected channel drives send …` 与 `approving regenerated history …` 直接走正式执行器，检查 A → B → 重开 → A 的 HTTP 请求、未知结果不重派及历史候选的输入前缀。标为 `runBaseline` 的旧协议对照不代替当前会话验收。 |
 | 计量与恢复基线 | [C01 合成回放](../../app/src/test/resources/context-c01-baseline/README.md)、`RequestMeterTest`、`RequestPreparationTest`、`ClaudeHistoryMeterTest`：分开完整请求、无工具摘要和空闲历史。`GenerationDispatchTest` 验证流式拒绝与状态码。 |

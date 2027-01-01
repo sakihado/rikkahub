@@ -33,7 +33,7 @@
 | 上下文 | `context`、`maintenance`、`handoff`、`request`、`research` | `maintain`、`context`、`policy`、`revise`、`remove_checkpoint`、`trim`、`compress`、`compact_attachments`、`restore_attachment`、`ignore_signatures` |
 
 - `send`、`edit` 和 `edit_queued` 可用 `attachments:[{"messageId":"…","index":1}]` 重用目标中已有的图片、音频、视频或文档。不能传入任意文件路径。编辑是替换内容，保留附件时显式提供引用。
-- `config` 是下轮选择，`request` 是准备好的请求。`messages.sources` 按原部件下标标出来源和接续点，`lastSource` 对应最后请求，不代表整条用量归属。工具看 `state` 和 `retired`，`UNKNOWN` 不能当成失败重做。仅对最新读取的 `canContinue=true` 回复发 `continue`（历史重新生成时不一定是最后一个节点）；历史中的待批记录不代表当前正在等待审批。同目标等待审批仍由用户处理，换目标明确继续才会关闭旧待批操作。排除的回复先重新纳入。读取不授权。
+- `config` 是下轮选择，`options.nextSearch` 和 `options.runningSearch` 分别表示普通发送与已绑定执行的搜索方式及受限内置工具，不证明实际发生搜索。诊断读取不能设置本条仅搜索。`request` 是准备好的请求。`messages.sources` 按原部件下标标出来源和接续点，`lastSource` 对应最后请求，不代表整条用量归属。工具看 `state` 和 `retired`，`UNKNOWN` 不能当成失败重做。仅对最新读取的 `canContinue=true` 回复发 `continue`（历史重新生成时不一定是最后一个节点）；历史中的待批记录不代表当前正在等待审批。同目标等待审批仍由用户处理，换目标明确继续才会关闭旧待批操作。排除的回复先重新纳入。读取不授权。
 - 从**用户消息**重新生成会移除后续节点；从助手消息重新生成留在原节点的备选分支。`edit` 产生新分支。生成期间可排队或停止，历史改动应先等待空闲。
 - **隔离 v2**：`messages` 的 `messageId` 仍是输入或回答候选；回答中的 `parts[].originalId` 和 `block` 指向单次响应、通知或已采纳补充的原始块。纯展示标签没有原件坐标。`request.projection` 以原件为行，用 `candidateId` 对回回答。等待、退回或仅派发未采纳的补充不随候选历史提供。任一原件被排除时，诊断不通过父卡片透露内容。`edit`、`restore_attachment`、`select` 还要传 `version`，取当前选中消息的 `context.version`，不是待切入的候选版本。旧版本失效要重读，不按标题或序号替代目标。诊断代发不支持补充。
 - `delete`、`regenerate` 与 `fork` 在创建审批提案时固定删除或截尾范围、所选前缀，审批后由会话复核。删除确认还覆盖候选新增原件和待发补充修订；即便 `context.version` 未变，旧确认也可能失效。`context.origin` 只标明来源类别（本人、代发、运行时或预设等编写材料），不提供代发凭据或许可。`edit_queued` 替换指定排队项，不改变原项是否发送；预览区分外发与仅入史。出队校验原发送与本次修改的许可、目标和权限范围，撤权后重新授权不恢复旧请求。诊断修改的输入仍标为代发，不能取得继续委派或执行诊断的能力。

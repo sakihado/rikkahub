@@ -29,6 +29,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.ClientCompatRegistry
+import me.rerere.ai.provider.withToolOptions
+import me.rerere.ai.ui.UIMessageAnnotation
+import me.rerere.rikkahub.data.ai.SearchDelivery
+import me.rerere.rikkahub.ui.pages.chat.ChatSendController
+import me.rerere.rikkahub.ui.pages.chat.ChatSendDecision
+import me.rerere.rikkahub.ui.pages.chat.ChatSubmitMode
+import me.rerere.rikkahub.web.dto.SendMessageRequest
+import me.rerere.rikkahub.web.routes.sendAction
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.GoogleToolOptions
@@ -129,6 +138,7 @@ class CollaborationServiceTest {
 
     private val google = ProviderSetting.Google(apiKey = "fixture", baseUrl = "https://google.invalid/v1beta",
         clientCompat = ClientCompatProfile.DSH)
+    private val agents = CopyOnWriteArrayList<String?>()
     private val packets = CopyOnWriteArrayList<JsonObject>()
     private val usageDao = FakeUsageRecordDAO()
     private data class Reply(
@@ -156,6 +166,7 @@ class CollaborationServiceTest {
                 check(chain.request().url.encodedPath == "/v1beta/models/alpha:$method")
                 check(chain.request().header("Authorization") == "Bearer route")
                 check(chain.request().header("x-goog-api-key") == "fixture")
+                agents += chain.request().header("User-Agent")
                 packets += json
                 val reply = respond(packets.size)
                 val sources = reply.web?.let { """, "groundingMetadata":{"groundingChunks":[{"web":$it}]}""" }.orEmpty()
@@ -236,7 +247,10 @@ class CollaborationServiceTest {
         }
     }
 
-    private fun fixture(metadata: Boolean = false, policy: GoogleToolPolicy? = null, stream: Boolean = false, block: suspend () -> Unit) = runBlocking {
+    private fun fixture(
+        metadata: Boolean = false, policy: GoogleToolPolicy? = null, stream: Boolean = false,
+        profile: ClientCompatProfile = ClientCompatProfile.DSH, block: suspend () -> Unit,
+    ) = runBlocking {
         Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
         val appContext = AppScope().coroutineContext + AndroidLog
         val scope = mock<AppScope>()
@@ -260,7 +274,7 @@ class CollaborationServiceTest {
                         if (index != 0) model else model.copy(searchDefault = SearchDefault.BUILT_IN,
                             customHeaders = listOf(CustomHeader("Authorization", "Bearer route")),
                             customBodies = listOf(CustomBody("extra", JsonPrimitive("main-body-only"))),
-                            providerOverwrite = google.copy(dshTools = GoogleToolOptions(policy)))
+                            providerOverwrite = google.copy(clientCompat = profile).withToolOptions(GoogleToolOptions(policy)))
                     })
                     store.update { settings -> settings.copy(
                         enableAutoTitle = metadata, enableSuggestion = metadata,
@@ -323,6 +337,147 @@ class CollaborationServiceTest {
             ids.forEach(service::removeConversationReference)
         }
         check(service.errors.value.isNotEmpty() == expectError) { service.errors.value.joinToString { it.detail.toString() } }
+    }
+
+    @Test fun `G06 NONE MANUAL_EXCLUSIVE`() = tasks(ClientCompatProfile.NONE, GoogleToolPolicy.MANUAL_EXCLUSIVE)
+    @Test fun `G06 NONE NATIVE_MIXED`() = tasks(ClientCompatProfile.NONE, GoogleToolPolicy.NATIVE_MIXED)
+    @Test fun `G06 NONE SEPARATE_REQUEST`() = tasks(ClientCompatProfile.NONE, GoogleToolPolicy.SEPARATE_REQUEST)
+    @Test fun `G06 ANTIGRAVITY MANUAL_EXCLUSIVE`() = tasks(ClientCompatProfile.ANTIGRAVITY, GoogleToolPolicy.MANUAL_EXCLUSIVE)
+    @Test fun `G06 ANTIGRAVITY NATIVE_MIXED`() = tasks(ClientCompatProfile.ANTIGRAVITY, GoogleToolPolicy.NATIVE_MIXED)
+    @Test fun `G06 ANTIGRAVITY SEPARATE_REQUEST`() = tasks(ClientCompatProfile.ANTIGRAVITY, GoogleToolPolicy.SEPARATE_REQUEST)
+    @Test fun `G06 DSH MANUAL_EXCLUSIVE`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.MANUAL_EXCLUSIVE)
+    @Test fun `G06 DSH NATIVE_MIXED`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.NATIVE_MIXED)
+    @Test fun `G06 DSH SEPARATE_REQUEST`() = tasks(ClientCompatProfile.DSH, GoogleToolPolicy.SEPARATE_REQUEST)
+
+    /** Same two inputs through Android and Web. The model can only use what arrives on the wire. */
+    private fun tasks(profile: ClientCompatProfile, policy: GoogleToolPolicy) = fixture(policy = policy, profile = profile) {
+        val exclusive = policy == GoogleToolPolicy.MANUAL_EXCLUSIVE
+        val separate = policy == GoogleToolPolicy.SEPARATE_REQUEST
+        val next = when (policy) {
+            GoogleToolPolicy.MANUAL_EXCLUSIVE -> SearchDelivery.KEEP_FUNCTIONS
+            GoogleToolPolicy.NATIVE_MIXED -> SearchDelivery.MIXED
+            GoogleToolPolicy.SEPARATE_REQUEST -> SearchDelivery.SEPARATE
+        }
+        suspend fun options(): PublicOptions {
+            val result = service.perform(a, ConversationAction.Options)
+            return checkNotNull(result.options).publicOptions(result.execution)
+        }
+        service.initialize(a)
+        val preview = options()
+        assertTrue(preview.selected.builtInSearch)
+        assertEquals(next, preview.nextSearch.delivery)
+        assertTrue(packets.isEmpty() && sent.isEmpty())
+        val quick = Reply("""{"text":"fact"}""", web = """{"title":"Reference","uri":"https://docs.invalid/fact"}""")
+        val mode = if (exclusive) ChatSubmitMode.SEARCH_ONLY else ChatSubmitMode.SEND
+        val decision = ChatSendController.decide(mode, text("check one fact"), null, false, models.first(), null)
+        val reached = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        respond = { n ->
+            if (n == 1) {
+                reached.complete(Unit)
+                runBlocking { withTimeout(20000) { release.await() } }
+            }
+            when {
+                packets.last().nativeSearch() -> quick
+                n == 1 && "model_search" in packets.last()["tools"].toString() -> lookup
+                else -> Reply()
+            }
+        }
+        try {
+            service.perform(a, (decision as ChatSendDecision.SendMessage).action())
+            reached.await()
+            val active = options()
+            assertEquals(if (exclusive) SearchDelivery.SEARCH_ONLY else next, active.runningSearch?.delivery)
+            assertEquals(next, active.nextSearch.delivery)
+        } finally {
+            release.complete(Unit)
+        }
+        settle()
+        assertEquals(if (separate) 3 else 1, packets.size)
+        val direct = packets.single { it.nativeSearch() }
+        assertEquals(policy == GoogleToolPolicy.NATIVE_MIXED, "functionDeclarations" in direct["tools"].toString())
+        assertTrue(reads.isEmpty() && writes.isEmpty())
+        val first = checkNotNull(db.repo.getConversationById(a)).messageNodes.last().currentMessage
+        if (separate) {
+            assertTrue("https://docs.invalid/fact" in first.parts.toString())
+        } else {
+            assertEquals("https://docs.invalid/fact", (first.annotations.single() as UIMessageAnnotation.UrlCitation).url)
+        }
+        assertEquals(preview, options())
+
+        val offset = packets.size
+        product.writeText("library-v1")
+        val update = call("write", """{"dependency":"dependency-v2"}""")
+        val native = Reply(listOf(
+            """{"toolCall":{"toolType":"GOOGLE_SEARCH_WEB","args":{"queries":["library API"]},"id":"web-2"},"thoughtSignature":"sig-call"}""",
+            """{"toolResponse":{"toolType":"GOOGLE_SEARCH_WEB","response":{"text":"dependency-v2"},"id":"web-2"},"thoughtSignature":"sig-result"}""",
+            update.parts,
+        ).joinToString(","), web = evidence.web)
+        respond = { n ->
+            val request = packets.last()
+            val input = request["contents"].toString()
+            when (n - offset) {
+                1 -> call("inspect")
+                2 -> when {
+                    "library-v1" !in input -> Reply()
+                    request.nativeSearch() -> native
+                    "model_search" in request["tools"].toString() -> lookup
+                    else -> Reply("""{"text":"cannot verify online"}""")
+                }
+                3 -> if (request.nativeSearch() && "library public API" in input) evidence else Reply()
+                4 -> if ("dependency-v2" in input && "https://docs.invalid/v2" in input) update else Reply()
+                else -> Reply()
+            }
+        }
+        val web = """{"parts":[{"type":"text","text":"inspect dependency, check documentation and update file"}]}"""
+        service.perform(a, JsonInstant.decodeFromString<SendMessageRequest>(web).sendAction())
+        settle()
+        assertEquals(listOf(a to "library-v1"), reads)
+        assertEquals("library-v1", product.readText())
+        assertTrue(writes.isEmpty())
+        val mainTools = packets[offset].getValue("tools").toString()
+        assertTrue("inspect" in mainTools && "write" in mainTools)
+        assertEquals(separate, "model_search" in mainTools)
+        if (!exclusive) approve(a)
+        // reopen closes the connection owned by the original ChatService; no further sends after this point.
+        val saved = db.reopen(a)
+        val reopened = saved.messageNodes.single { it.selectedId == first.id }.currentMessage
+        assertEquals(first.annotations, reopened.annotations)
+        assertEquals(first.parts, reopened.parts)
+        val last = saved.messageNodes.last().currentMessage
+        val follow = packets.drop(offset)
+        when (policy) {
+            GoogleToolPolicy.MANUAL_EXCLUSIVE -> {
+                assertTrue(follow.none { it.nativeSearch() })
+                assertEquals(2, follow.size)
+                assertTrue("cannot verify online" in last.parts.toString() && last.annotations.isEmpty())
+            }
+            GoogleToolPolicy.SEPARATE_REQUEST -> {
+                assertEquals(listOf(false, false, true, false, false), follow.map { it.nativeSearch() })
+                assertTrue("functionDeclarations" !in follow[2].toString() && "library-v1" !in follow[2].toString())
+                assertTrue("https://docs.invalid/v2" in last.parts.toString())
+            }
+            GoogleToolPolicy.NATIVE_MIXED -> {
+                assertEquals(3, follow.size)
+                assertTrue(follow.all { it.nativeSearch() && "toolConfig" in it && "functionDeclarations" in it["tools"].toString() })
+                assertEquals("https://docs.invalid/v2", (last.annotations.single() as UIMessageAnnotation.UrlCitation).url)
+                val history = follow.last().getValue("contents").jsonArray
+                val signed = history[history.lastIndex - 1].jsonObject.getValue("parts").jsonArray.map { it.jsonObject }
+                assertEquals(listOf("sig-call", "sig-result", "main-signature"), signed.map { it.getValue("thoughtSignature").jsonPrimitive.content })
+                assertEquals(JsonPrimitive("web-2"), signed[0].getValue("toolCall").jsonObject["id"])
+                assertEquals(JsonPrimitive("web-2"), signed[1].getValue("toolResponse").jsonObject["id"])
+                assertTrue("functionResponse" in history.last().toString())
+            }
+        }
+        assertEquals(if (exclusive) emptyList() else listOf(a), writes)
+        assertEquals(if (exclusive) "library-v1" else "dependency-v2", product.readText())
+        assertEquals(listOf(exclusive, false), saved.messageNodes.mapNotNull {
+            (it.selectedCandidate?.originals?.singleOrNull() as? HistoryInput)?.searchOnly
+        })
+        assertEquals(if (separate) 2 else 0, searches.size)
+        assertEquals(packets.size - searches.size, usageDao.records.count { it.source == "CHAT" })
+        assertTrue(agents.all { it == ClientCompatRegistry.userAgentFor(profile) })
+        assertTrue(sent.isEmpty() && db.repo.readQueue(a).isEmpty())
     }
 
     @Test fun `search-only suppresses even granted director tools for this input only`() = fixture(

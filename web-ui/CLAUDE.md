@@ -21,7 +21,7 @@
 ## 草稿、发送与历史操作
 
 - `/` 和 `/c/:id` 复用 `app/routes/conversations.tsx`。看 `useConversationDetail` 和 `useDraftInputController`。新草稿有独立身份，不以预设 ID 共用一份内容。草稿握手已确定新建条件；首次提交不再传一次当前筛选值。
-- 普通发送走 `POST /api/conversations/{id}/messages`。请求成功后用 `clearDraft(draftKey, sent)` 仅清理发送时那一版，不等回复结束，也不清掉等待回执期间新打的内容。迟到的回执不应拉回已经离开的页面。历史编辑使用独立草稿，保留原附件与新增附件的区别。`restoreWebParts` 按原位置和公开字段核对保留的附件，不能用展示副本覆盖原件或通过编辑文字取消省略。
+- 普通发送走 `POST /api/conversations/{id}/messages`。`options.nextSearch` / `runningSearch` 是下轮和本轮的实际提供方式；`KEEP_FUNCTIONS` 时，单独的「仅搜索发送此条」才随该次请求带 `searchOnly: true`，不写会话配置或共享草稿，不套用到编辑或停止。请求成功后用 `clearDraft(draftKey, sent)` 仅清理发送时那一版，不等回复结束，也不清掉等待回执期间新打的内容。迟到的回执不应拉回已经离开的页面。历史编辑使用独立草稿，保留原附件与新增附件的区别。`restoreWebParts` 按原位置和公开字段核对保留的附件，不能用展示副本覆盖原件或通过编辑文字取消省略。
 - 一个节点有多个候选。区分切换候选、编辑、重新生成和另开分叉，见[会话与配置](../docs/mechanisms/conversation.md)。审批、维护确认等操作使用服务端给出的目标与版本；等待或失败不是自动重提的理由。
 
 ## 修改界面
