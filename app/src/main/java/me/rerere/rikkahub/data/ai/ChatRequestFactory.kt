@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.LocalInvocation
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepInput
 import me.rerere.ai.agent.StepRequest
@@ -32,6 +33,7 @@ import me.rerere.ai.provider.ToolTermination
 import me.rerere.ai.provider.collectTextGeneration
 import me.rerere.ai.provider.requestProtocol
 import me.rerere.ai.provider.toolTermination
+import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.ResumeTarget
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -248,6 +250,7 @@ class ChatRequestFactory internal constructor(
         replyId: () -> Uuid? = { null },
         allowDelegation: Boolean = false,
         searchOnly: Boolean = false,
+        ownsSearch: (LocalInvocation, String, ExecutionSource) -> Boolean = { _, _, _ -> false },
         pendingStart: PendingTurnStart? = null,
     ): ChatTurnContext {
         val resources = inputs.resources
@@ -321,7 +324,11 @@ class ChatRequestFactory internal constructor(
                         )
                     }
                 } else null
-                if (delegate == null) tools else tools + delegate
+                // The proxy is never a base function or a grant to ChildAccess.
+                val base = if (delegate == null) tools else tools + delegate
+                if (!options.resolution.separate) base else base + modelSearchTool(
+                    scope, conversation, boundLive, ownsSearch, providerManager, usageRecorder, requestMeter,
+                )
             },
         ).also { pendingStart?.checkEnvironment(it) }
     }

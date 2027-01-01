@@ -29,6 +29,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
+import me.rerere.rikkahub.data.ai.MODEL_SEARCH
 import me.rerere.rikkahub.data.model.QueuedInput
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.ai.SupplementTarget
@@ -188,23 +189,33 @@ class ConversationSession(
 
     /** Tool arguments cannot name a sender or mint a dispatch. Verify both the active slot and
      * its durable local call, not the provider ID or a matching historical tool card. */
-    @Synchronized
-    internal fun controlledCall(
-        invocation: LocalInvocation, grant: Uuid, opening: Uuid, name: String, bound: ExecutionSource,
+    private fun currentDispatch(
+        invocation: LocalInvocation, name: String, scope: String, bound: ExecutionSource,
     ): SupplementTarget? {
         val turn = activeReply ?: return null
         val site = turn.target ?: return null
         if (turn.settled || turn.incarnation != incarnation || turn.slot != jobToken || getJob()?.isActive != true ||
-            invocation.replyId != site.replyId || site.run.diagnostic || site.run.conversationId != id ||
+            invocation.replyId != site.replyId || site.run.conversationId != id ||
             !site.run.source.sameTarget(bound)) return null
         val chat = committed.value
-        if (!chat.owns(site) || chat.messageNodes[site.run.position - 1].selectedId != opening) return null
+        if (!chat.owns(site)) return null
         val call = chat.replyNode?.selectedCandidate?.calls?.get(invocation.callId) ?: return null
         if (call.retired || !call.unknown || call.dispatch?.executionId != site.run.id ||
-            call.declaration.name != name || call.declaration.executionScope != grant.toString() ||
+            call.declaration.name != name || call.declaration.executionScope != scope ||
             lastWritten.replyNode?.selectedCandidate?.calls?.get(invocation.callId) != call) return null
         return site
     }
+
+    @Synchronized
+    internal fun controlledCall(
+        invocation: LocalInvocation, grant: Uuid, opening: Uuid, name: String, bound: ExecutionSource,
+    ): SupplementTarget? = currentDispatch(invocation, name, grant.toString(), bound)?.takeIf {
+        !it.run.diagnostic && committed.value.messageNodes[it.run.position - 1].selectedId == opening
+    }
+
+    @Synchronized
+    internal fun ownsSearch(turnId: String, invocation: LocalInvocation, scope: String, bound: ExecutionSource) =
+        activeReply?.turnId == turnId && currentDispatch(invocation, MODEL_SEARCH, scope, bound) != null
 
     /** Verify real execution ownership for a delegated call without clearing display retired flags. */
     @Synchronized

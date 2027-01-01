@@ -384,7 +384,22 @@ class FolderMembershipConsistencyTest {
                     check(it.executeUpdate() == 1)
                 }
             }
-            override suspend fun updateConfig(assistantId: String, dataScopeId: String?, originalConfig: String?, id: String, config: String, customSystemPrompt: String, modeInjectionIds: String, lorebookIds: String, workspaceCwd: String): Int = error("unused")
+            override suspend fun updateConfig(
+                assistantId: String, dataScopeId: String?, originalConfig: String?, id: String, config: String,
+                customSystemPrompt: String, modeInjectionIds: String, lorebookIds: String, workspaceCwd: String,
+            ): Int = runSql {
+                connection.prepareStatement(
+                    """UPDATE ConversationEntity SET assistant_id = ?, data_scope_id = ?,
+                       original_config = COALESCE(original_config, ?), config = ?, custom_system_prompt = ?,
+                       mode_injection_ids = ?, lorebook_ids = ?, workspace_cwd = ? WHERE id = ?"""
+                ).use { stmt ->
+                    listOf(assistantId, dataScopeId, originalConfig, config, customSystemPrompt,
+                        modeInjectionIds, lorebookIds, workspaceCwd, id).forEachIndexed { i, value ->
+                        stmt.setString(i + 1, value)
+                    }
+                    stmt.executeUpdate()
+                }
+            }
             override suspend fun countAll(): Int = error("unused")
             override suspend fun countByAssistant(): List<AssistantConversationCount> = error("unused")
             override suspend fun getConversationCountPerDay(startMillis: Long): List<ConversationDayCount> = error("unused")

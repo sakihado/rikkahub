@@ -590,6 +590,7 @@ internal class ConversationTurnCoordinator(
                 replyId = { session.replyMessageId.value },
                 allowDelegation = access.canDirect,
                 searchOnly = access.searchOnly,
+                ownsSearch = { invocation, scope, bound -> session.ownsSearch(turnToken, invocation, scope, bound) },
                 pendingStart = pendingStart,
             )
             if (firstSend && turn.bindingIsCurrent()) {

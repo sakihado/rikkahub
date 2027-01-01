@@ -9,6 +9,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,11 +23,14 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ClientCompatProfile
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.GoogleToolOptions
 import me.rerere.ai.provider.GoogleToolPolicy
 import me.rerere.ai.provider.SearchDefault
@@ -47,6 +51,7 @@ import me.rerere.rikkahub.data.ai.LiveTurn
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.context.ContextHistory
@@ -61,6 +66,8 @@ import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
 import me.rerere.rikkahub.data.model.InputOrigin
 import me.rerere.rikkahub.data.model.LocalResult
+import me.rerere.rikkahub.data.model.ModelResponse
+import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.newConversation
 import me.rerere.rikkahub.data.model.pendingToolCalls
@@ -123,19 +130,48 @@ class CollaborationServiceTest {
     private val google = ProviderSetting.Google(apiKey = "fixture", baseUrl = "https://google.invalid/v1beta",
         clientCompat = ClientCompatProfile.DSH)
     private val packets = CopyOnWriteArrayList<JsonObject>()
-    private var respond: (Int) -> String = { """{"text":"ok"}""" }
+    private val usageDao = FakeUsageRecordDAO()
+    private data class Reply(
+        val parts: String = """{"text":"ok"}""", val sources: Boolean = false,
+        val status: Int = 200, val complete: Boolean = true,
+    )
+    private var respond: (Int) -> Reply = { Reply() }
+    private fun call(name: String, args: String = "{}") = Reply(
+        """{"functionCall":{"name":"$name","args":$args,"id":"same-id"},"thoughtSignature":"main-signature"}""",
+    )
+    private val lookup = call("model_search", """{"query":"library public API"}""")
+    private val evidence = Reply(
+        """{"text":"private-reasoning","thought":true},{"text":"dependency-v2","thoughtSignature":"search-private"}""",
+        sources = true,
+    )
+    private fun JsonObject.nativeSearch() = "googleSearch" in this["tools"].toString()
+
     private fun transport(): ProviderManager {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
             val json = JsonInstant.parseToJsonElement(body).jsonObject
             if (chain.request().url.host == "google.invalid") {
-                check(chain.request().url.encodedPath == "/v1beta/models/alpha:generateContent")
+                val stream = chain.request().url.encodedPath.endsWith(":streamGenerateContent")
+                val method = if (stream) "streamGenerateContent" else "generateContent"
+                check(chain.request().url.encodedPath == "/v1beta/models/alpha:$method")
+                check(chain.request().header("Authorization") == "Bearer route")
                 check(chain.request().header("x-goog-api-key") == "fixture")
                 packets += json
-                val parts = respond(packets.size)
-                val bodyText = """{"candidates":[{"content":{"role":"model","parts":[$parts]},"finishReason":"STOP"}]}"""
-                return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                    .body(bodyText.toResponseBody("application/json".toMediaType())).build()
+                val reply = respond(packets.size)
+                val sources = if (!reply.sources) "" else
+                    """, "groundingMetadata":{"groundingChunks":[{"web":{"title":"Manual","uri":"https://docs.invalid/v2"}}]}"""
+                val usage = if (json.nativeSearch()) 777 else 110
+                val finish = if (reply.complete) """, "finishReason":"STOP"""" else ""
+                val data = """{"candidates":[{"content":{"role":"model","parts":[${reply.parts}]}$finish$sources}],
+                    "usageMetadata":{"promptTokenCount":$usage,"candidatesTokenCount":5}}""".replace("\n", "")
+                val bodyText = when {
+                    reply.status != 200 -> """{"error":{"message":"secret-error-body"}}"""
+                    stream -> "data: $data\n\n"
+                    else -> data
+                }
+                val type = if (stream) "text/event-stream" else "application/json"
+                return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(reply.status).message("fixture")
+                    .body(bodyText.toResponseBody(type.toMediaType())).build()
             }
             val name = json.getValue("model").jsonPrimitive.content
             val tools = json["tools"]?.jsonArray.orEmpty().mapTo(mutableSetOf()) {
@@ -171,9 +207,9 @@ class CollaborationServiceTest {
             resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
             live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
         ) = shell.tools(conversationId) + listOf(
-            Tool("write", "write product", needsApproval = { true }) {
+            Tool("write", "write product", needsApproval = { true }) { args ->
                 writes += conversationId
-                product.writeText("artifact-v${writes.size}")
+                product.writeText(args.jsonObject["dependency"]?.jsonPrimitive?.content ?: "artifact-v${writes.size}")
                 text("ok")
             },
             Tool("inspect", "read product") {
@@ -198,7 +234,7 @@ class CollaborationServiceTest {
         }
     }
 
-    private fun fixture(metadata: Boolean = false, policy: GoogleToolPolicy? = null, block: suspend () -> Unit) = runBlocking {
+    private fun fixture(metadata: Boolean = false, policy: GoogleToolPolicy? = null, stream: Boolean = false, block: suspend () -> Unit) = runBlocking {
         Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
         val appContext = AppScope().coroutineContext + AndroidLog
         val scope = mock<AppScope>()
@@ -213,11 +249,15 @@ class CollaborationServiceTest {
                     Mockito.`when`(app.noBackupFilesDir).thenReturn(dir)
                     Mockito.`when`(app.filesDir).thenReturn(dir)
                     Mockito.`when`(app.getString(Mockito.anyInt())).thenReturn("test")
+                    Mockito.`when`(app.getString(Mockito.anyInt(), Mockito.anyString(), Mockito.anyInt(), Mockito.anyInt()))
+                        .thenReturn("retry")
                     db.create()
                     store = SettingsStore(createSettingsDataStore(dir.resolve("settings.preferences_pb"), scope), scope)
-                    val roles = models.map { model -> Assistant(name = model.modelId, chatModelId = model.id, streamOutput = false) }
+                    val roles = models.map { model -> Assistant(name = model.modelId, chatModelId = model.id, streamOutput = stream) }
                     val owner = if (policy == null) main else main.copy(models = models.mapIndexed { index, model ->
                         if (index != 0) model else model.copy(searchDefault = SearchDefault.BUILT_IN,
+                            customHeaders = listOf(CustomHeader("Authorization", "Bearer route")),
+                            customBodies = listOf(CustomBody("extra", JsonPrimitive("main-body-only"))),
                             providerOverwrite = google.copy(dshTools = GoogleToolOptions(policy)))
                     })
                     store.update { settings -> settings.copy(
@@ -227,7 +267,7 @@ class CollaborationServiceTest {
                         chatModelId = models.first().id, fastModelId = models.first().id,
                     ) }
                     val transport = transport()
-                    val usage = UsageRecorder(FakeUsageRecordDAO(), scope)
+                    val usage = UsageRecorder(usageDao, scope)
                     service = ChatService(app, scope, AppEventBus(), store, db.repo,
                         ChatRequestFactory(transport, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
@@ -264,7 +304,7 @@ class CollaborationServiceTest {
         assertTrue(service.handleToolApproval(id, card.approvalId, allowed).await())
         settle()
     }
-    private suspend fun settle() {
+    private suspend fun settle(expectError: Boolean = false) {
         // Work runs without a page. Take temporary references only at the assertion barrier
         // to exclude idle-eviction timers when joining post-turn and inbox children.
         yield()
@@ -280,7 +320,7 @@ class CollaborationServiceTest {
         } finally {
             ids.forEach(service::removeConversationReference)
         }
-        check(service.errors.value.isEmpty()) { service.errors.value.joinToString { it.detail.toString() } }
+        check(service.errors.value.isNotEmpty() == expectError) { service.errors.value.joinToString { it.detail.toString() } }
     }
 
     @Test fun `search-only suppresses even granted director tools for this input only`() = fixture(
@@ -300,6 +340,236 @@ class CollaborationServiceTest {
         assertEquals(listOf(true, false), openings.map { it.searchOnly })
         assertTrue(saved.turnAccess(regenerate = saved.messageNodes[1].id).searchOnly)
         assertFalse(saved.turnAccess(regenerate = saved.messageNodes.last().id).searchOnly)
+    }
+
+    @Test fun `an incompatible search-only opening stays paused across restart until explicitly resumed`() = fixture(
+        policy = GoogleToolPolicy.MANUAL_EXCLUSIVE,
+    ) {
+        service.perform(a, ConversationAction.Search(false, false))
+        service.perform(a, ConversationAction.Send(text("personal-start"), searchOnly = true))
+        settle(expectError = true)
+        val row = db.repo.readQueue(a).single()
+        assertTrue(row.searchOnly && service.getInboxFlow(a).value.paused)
+        assertTrue(packets.isEmpty() && sent.isEmpty() && chat(a).messageNodes.isEmpty())
+        service.clearAllErrors()
+        service.cleanup().getOrThrow()
+        service.initialize(a)
+        service.perform(a, ConversationAction.Search(false, true))
+        settle()
+        val restored = service.getInboxFlow(a).value
+        assertTrue(restored.paused && restored.messages.single().searchOnly && packets.isEmpty())
+        service.perform(a, ConversationAction.ResumeQueue)
+        settle()
+        assertEquals(row.id, chat(a).messageNodes.first().selectedId)
+        assertTrue(db.repo.readQueue(a).isEmpty())
+        assertEquals("googleSearch", packets.single().getValue("tools").jsonArray.single().jsonObject.keys.single())
+    }
+
+    @Test fun `a fabricated proxy call without a declared executor cannot send a search`() = fixture(
+        policy = GoogleToolPolicy.MANUAL_EXCLUSIVE,
+    ) {
+        respond = { n -> if (n == 1) lookup else Reply() }
+        send()
+        assertTrue(packets.isNotEmpty() && packets.none { it.nativeSearch() || "model_search" in it["tools"].toString() })
+        assertTrue(searches.isEmpty() && sent.isEmpty())
+        assertEquals(LocalResult.Outcome.DENIED, answerCandidate().calls.values.single().result?.outcome)
+    }
+
+    private val searches get() = usageDao.records.filter { it.source == "MODEL_SEARCH" }
+    private suspend fun answerCandidate() = checkNotNull(chat(a).messageNodes.last().selectedCandidate)
+
+    @Test fun `read search and approved write use one isolated request without consuming supplements`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) {
+        product.writeText("private-file library-v1")
+        service.perform(a, ConversationAction.SetPrompt("private-system"))
+        service.perform(a, ConversationAction.Send(text("private-history"), answer = false))
+        settle()
+        respond = { n -> when (n) {
+            1 -> call("inspect")
+            2 -> if ("library-v1" in packets.last().toString()) lookup else Reply()
+            3 -> evidence
+            4 -> if ("dependency-v2" in packets.last().toString() && "https://docs.invalid/v2" in packets.last().toString()) {
+                call("write", """{"dependency":"dependency-v2"}""")
+            } else Reply()
+            else -> Reply()
+        } }
+        onInspect = {
+            val node = chat(a).messageNodes.last()
+            val reply = checkNotNull(node.selectedCandidate)
+            service.perform(a, ConversationAction.Supplement(
+                SupplementTarget(node.id, reply.id, checkNotNull(reply.execution)), text("private-supplement"),
+            ))
+        }
+        send()
+        assertEquals(listOf(a to "private-file library-v1"), reads)
+        assertTrue(writes.isEmpty())
+        assertEquals(4, packets.size)
+        approve(a)
+        assertEquals(listOf(a), writes)
+        assertEquals("dependency-v2", product.readText())
+        assertEquals(listOf(false, false, true, false, false), packets.map { it.nativeSearch() })
+        val search = packets[2]
+        assertEquals("googleSearch", search.getValue("tools").jsonArray.single().jsonObject.keys.single())
+        assertEquals(1, search.getValue("contents").jsonArray.size)
+        assertTrue("library public API" in search.toString())
+        for (marker in listOf("private-system", "private-history", "private-file", "private-supplement",
+            "main-signature", "main-body-only", "personal-start", "model_search", "functionDeclarations")) {
+            assertTrue(marker, marker in packets[1].toString())
+            assertFalse(marker, marker in search.toString())
+        }
+        assertTrue(packets.filterNot { it.nativeSearch() }.all { "model_search" in it.getValue("tools").toString() })
+        assertTrue(packets.none { "search-private" in it.toString() || "private-reasoning" in it.toString() })
+        assertEquals(4, usageDao.records.count { it.source == "CHAT" && it.promptTokens == 110 })
+        val usage = searches.single()
+        assertEquals(777, usage.promptTokens)
+        assertEquals(google.id.toString(), usage.providerId)
+        assertEquals(models.first().id.toString(), usage.modelId)
+        assertEquals(a.toString(), usage.conversationId)
+        assertEquals(0L, usage.id)
+        val saved = checkNotNull(db.reopen(a).messageNodes.last().selectedCandidate)
+        assertEquals(listOf(110, 110, 110, 110), saved.originals.filterIsInstance<ModelResponse>().map { it.usage?.promptTokens })
+        val receipt = saved.calls.values.single { it.declaration.name == "model_search" }
+        assertEquals(LocalResult.Outcome.SUCCESS, receipt.result?.outcome)
+        assertTrue("https://docs.invalid/v2" in receipt.result?.output.toString())
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun `no use no extra request and main retry never replays a completed lookup`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) {
+        send()
+        assertTrue("model_search" in packets.single().toString() && searches.isEmpty())
+        respond = { n -> when (n) {
+            2 -> lookup
+            3 -> evidence
+            4 -> throw java.io.IOException("main interrupted")
+            else -> Reply()
+        } }
+        send()
+        assertEquals(5, packets.size)
+        assertEquals(1, searches.size)
+        assertEquals(1, packets.count { it.nativeSearch() })
+        assertTrue(packets.takeLast(2).all { "https://docs.invalid/v2" in it.toString() })
+    }
+
+    private suspend fun failedLookup(response: Reply, reason: String) {
+        respond = { n -> when (n) { 1 -> lookup; 2 -> response; else -> Reply() } }
+        send()
+        assertEquals(listOf(false, true, false), packets.map { it.nativeSearch() })
+        val result = checkNotNull(answerCandidate().calls.values.single().result)
+        assertEquals(LocalResult.Outcome.FAILED, result.outcome)
+        assertTrue(reason in result.output.toString())
+        assertTrue(reason in packets.last().toString())
+        assertFalse("secret-error-body" in packets.last().toString() || "dependency-v2" in packets.last().toString())
+        assertEquals(if (response.status == 200) 1 else 0, searches.size)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun `a plausible URL in prose is not evidence`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        failedLookup(Reply("""{"text":"dependency-v2 https://docs.invalid/v2"}"""), "Search unconfirmed")
+    }
+
+    @Test fun `HTTP rejection is not retried or echoed`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        failedLookup(Reply(status = 400), "Model search request failed")
+    }
+
+    @Test fun `a broken stream keeps reported usage but not partial evidence`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST, stream = true,
+    ) {
+        failedLookup(evidence.copy(complete = false), "Model search request failed")
+    }
+
+    @Test fun `independent response cannot invoke another tool`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        failedLookup(call("write").copy(sources = true), "Invalid model search response")
+        assertTrue(writes.isEmpty())
+    }
+
+    /** Hold the actual HTTP request before delivering its reply, not the turn after it settled. */
+    private suspend fun holdPacket(at: Int, change: suspend () -> Unit) {
+        val reached = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        respond = { n ->
+            if (n == at) {
+                reached.complete(Unit)
+                runBlocking { withTimeout(20000) { release.await() } }
+            }
+            when (n) { 1 -> lookup; 2 -> evidence; else -> Reply() }
+        }
+        try {
+            service.perform(a, ConversationAction.Send(text("public question")))
+            reached.await()
+            change()
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun `only the next main step takes a supplement already queued when search begins`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) {
+        holdPacket(1) {
+            val node = chat(a).messageNodes.last()
+            val reply = checkNotNull(node.selectedCandidate)
+            service.perform(a, ConversationAction.Supplement(
+                SupplementTarget(node.id, reply.id, checkNotNull(reply.execution)), text("pending-private"),
+            ))
+            assertEquals(1, answerCandidate().pending.size)
+        }
+        settle()
+        assertEquals(listOf(false, true, false), packets.map { it.nativeSearch() })
+        assertEquals(listOf(false, false, true), packets.map { "pending-private" in it.toString() })
+        assertTrue(answerCandidate().pending.isEmpty())
+    }
+
+    @Test fun `explicit revocation before search dispatch denies the call`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        holdPacket(1) { service.perform(a, ConversationAction.Search(false, false)) }
+        settle(expectError = true)
+        assertEquals(1, packets.size)
+        assertTrue(searches.isEmpty() && sent.isEmpty())
+    }
+
+    @Test fun `disabling the bound connection blocks search without fallback`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        holdPacket(1) { store.update { settings -> settings.copy(providers = settings.providers.map {
+            if (it.id == main.id) it.copyProvider(enabled = false) else it
+        }) } }
+        settle(expectError = true)
+        assertEquals(1, packets.size)
+        assertTrue(searches.isEmpty() && sent.isEmpty())
+    }
+
+    @Test fun `revoked in flight discards result but preserves usage`() = fixture(policy = GoogleToolPolicy.SEPARATE_REQUEST) {
+        holdPacket(2) { service.perform(a, ConversationAction.Search(false, false)) }
+        settle(expectError = true)
+        assertEquals(2, packets.size)
+        assertEquals(777, searches.single().promptTokens)
+        assertFalse("dependency-v2" in answerCandidate().originals.toString())
+    }
+
+    @Test fun `next model choice does not retarget an active search or its follow-up`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) {
+        holdPacket(1) { service.perform(a, ConversationAction.Configure(models[1].id)) }
+        settle()
+        assertEquals(listOf(false, true, false), packets.map { it.nativeSearch() })
+        assertTrue("dependency-v2" in packets.last().toString())
+        assertTrue(sent.isEmpty())
+        send()
+        assertEquals("beta", sent.single().model)
+    }
+
+    @Test fun `stop then a successor before late search response never adopts the old output`() = fixture(
+        policy = GoogleToolPolicy.SEPARATE_REQUEST,
+    ) {
+        holdPacket(2) {
+            service.perform(a, ConversationAction.Stop)
+            service.perform(a, ConversationAction.Configure(models[1].id))
+            send()
+            assertEquals("beta", sent.single().model)
+        }
+        settle()
+        assertEquals(2, packets.size)
+        assertTrue("dependency-v2" !in db.reopen(a).messageNodes.toString())
     }
 
     @Test fun `normal conversation still uses configured fast route`() = fixture(metadata = true) {

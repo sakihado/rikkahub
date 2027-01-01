@@ -35,6 +35,7 @@ enum class UsageSource {
     TRANSLATION,
     MEMORY,
     OCR,
+    MODEL_SEARCH,
 }
 
 /** 记录用量时附带的归属信息 */
