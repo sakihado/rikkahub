@@ -149,7 +149,10 @@ class OriginalTurnTest {
     private val a = ProviderSetting.OpenAI(name = "A", apiKey = "never-persist-this")
     private val b = ProviderSetting.Claude(name = "B")
     private val model = Model(modelId = "investigator", abilities = listOf(ModelAbility.TOOL))
-    private val engine = TurnEngine()
+    private var engine = TurnEngine()
+    private var callbacks: TurnCallbacks = NoOpTurnCallbacks
+    private var onComplete: suspend (Conversation) -> Unit = {}
+    private var terminalWrite: () -> Unit = {}
     private val ledger = FakeUsageRecordDAO()
     private val log = UIMessagePart.Document("file:///test/log.txt", "log.txt")
     private val writeCall = UIMessagePart.Tool("same", "write", "{}")
@@ -208,6 +211,7 @@ class OriginalTurnTest {
         val base = database.store
         val store = object : ConversationStore by base {
             override suspend fun write(request: ConversationWrite): Conversation {
+                if (request.reason == ConversationWriteReason.TERMINAL) terminalWrite()
                 fault(request.current)
                 return base.write(request)
             }
@@ -234,7 +238,7 @@ class OriginalTurnTest {
         setting: ProviderSetting = a, resume: Boolean = false, claim: ReplyClaim? = null, regenerate: Uuid? = null,
         streaming: Boolean = transport != null || stream != null, diagnostic: Boolean = false,
     ): TurnOutcome = engine.runTurn(live, Uuid.random().toString(), regenerate,
-        breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim,
+        breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim, callbacks = callbacks,
     ) {
         val recorded = usageStorage(ledger, scope).wrap(transport ?: provider, UsageTag(UsageSource.CHAT, conversationId = chat.id))
         val hooks = object : AgentHooks {
@@ -254,7 +258,7 @@ class OriginalTurnTest {
             AgentRequest(recorded, setting, messages, tools, stream = streaming, maxSteps = limit,
                 retry = retry, checkBinding = { validate() }) to hooks
         }, resumeTarget = ResumeTarget(setting.executionSource(model), tools), onDurableStep = { durable(it) },
-            diagnostic = diagnostic)
+            diagnostic = diagnostic, onCompleted = onComplete)
     }
 
     private fun scenario(question: String = "investigate", block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
@@ -786,6 +790,69 @@ class OriginalTurnTest {
         assertTrue(turn(resume = true) is TurnOutcome.Failed)
         assertEquals(1, writes)
         assertEquals(2, requests.size)
+    }
+
+    @Test fun `one durable result survives failing observers and releases the next personal input`() = scenario {
+        val outcomes = mutableListOf<TurnOutcome>()
+        val reports = mutableListOf<TurnOutcome>()
+        val auxiliary = mutableListOf<String>()
+        engine = TurnEngine { _, _, outcome -> reports += outcome; error("report") }
+        callbacks = object : TurnCallbacks {
+            override fun onAuxiliaryFailure(turnId: String, operation: String, error: Exception) { auxiliary += operation }
+            override fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {
+                outcomes += outcome
+                error("diagnostic")
+            }
+            override suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {
+                error("notification")
+            }
+        }
+        onComplete = { error("postprocessing") }
+        live.inbox.enqueue(text("next"))
+        val primary = turn()
+        completed(primary)
+        assertEquals(listOf(primary), reports)
+        assertEquals(reports, outcomes)
+        assertEquals(setOf("notification", "report", "outcome", "follow_up"), auxiliary.toSet())
+        assertEquals(4, auxiliary.size)
+        assertFalse(live.inbox.state.value.paused)
+        assertNull(live.generationFailure.value)
+        val next = checkNotNull(live.startInbox({ message ->
+            backgroundScope.launch(start = CoroutineStart.LAZY) {
+                live.commitQueuedMessage(message)
+                completed(turn())
+            }
+        }, { error("not a notice") }))
+        next.join()
+        assertEquals(2, requests.size)
+        assertEquals("next", requests.last().last().toText())
+        assertEquals(listOf(primary, primary), outcomes)
+        assertEquals(outcomes, reports)
+        assertEquals(listOf("investigate", "done", "next", "done"), database.reopen(chat.id).currentMessages.map { it.toText() })
+    }
+
+    @Test fun `failed terminal barrier cannot notify success or advance the next input`() = scenario {
+        val outcomes = mutableListOf<TurnOutcome>()
+        val reports = mutableListOf<TurnOutcome>()
+        engine = TurnEngine { _, _, outcome -> reports += outcome }
+        callbacks = object : TurnCallbacks {
+            override fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) { outcomes += outcome }
+            override suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {
+                throw AssertionError("unconfirmed generation")
+            }
+        }
+        onComplete = { throw AssertionError("unconfirmed completion") }
+        terminalWrite = { throw IOException("terminal") }
+        live.inbox.enqueue(text("held"))
+        val failed = turn() as TurnOutcome.Failed
+        assertEquals("terminal", failed.error.message)
+        assertFalse(failed.generationSaved)
+        assertEquals(listOf(failed), reports)
+        assertEquals(reports, outcomes)
+        assertTrue(live.inbox.state.value.paused)
+        assertNull(live.startInbox({ error("taken") }, { error("notice") }))
+        assertEquals(text("held"), live.inbox.state.value.messages.single().parts)
+        assertEquals(1, requests.size)
     }
 
     @Test fun responseWriteFailureRollsBack() = failedResponse(false)

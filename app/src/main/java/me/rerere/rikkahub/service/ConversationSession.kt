@@ -1031,27 +1031,45 @@ class ConversationSession(
         if (owner == jobToken) _generationFailure.value = failure
     }
 
-    // 生成任务（内聚在 session 中）
-    @Volatile private var currentJob: Job? = null
-    private val activeJobs = mutableSetOf<Job>()
-    val isGenerating: Boolean get() = currentJob?.isActive == true
-
-    // 任务槽里的任务在做什么；槽空着时是 null。界面靠它区分生成回复和压缩上下文
     private val _execution = MutableStateFlow<RunningExecution?>(null)
     val execution = _execution.asStateFlow()
+    private val slot = MainSlot(this, admission = {
+        val pending = inbox.state.value
+        Admission(existsInDatabase, committed.value.isAwaitingToolApproval, submittingMessage != null,
+            pending.paused, pending.items.isNotEmpty(), activeReply?.settled == false || remotePermission.value != null ||
+                subagents.state.value.values.any { it.durationMs == null })
+    }, changed = { source ->
+        if (source != null) _generationFailure.value = null
+        _execution.value = source?.let {
+            RunningExecution(Uuid.random(), if (it == Opening.MAINTENANCE) SessionActivity.Compressing else SessionActivity.Generating)
+        }
+    }, released = { cause ->
+        onGenerationFinished(id, cause)
+        if (refCount.get() <= 0) scheduleIdleCheck()
+    })
+    private val currentJob get() = slot.owner
+    val isGenerating: Boolean get() = currentJob?.isActive == true
+    val canStartNextTurn get() = slot.drain
+    internal val idleForExclusiveWork get() = slot.idle
+    internal fun start(source: Opening, claim: () -> Job?) = slot.start(source, claim)
+    internal fun decide(source: Opening, launch: (suspend () -> Unit) -> Job, run: suspend () -> Unit) =
+        slot.decision(source, launch, run)
 
-    /**
-     * 能否自动开始下一轮（收件箱派发）：任务槽空着，且这一轮没有在等工具审批。
-     * 压缩也占任务槽，所以压缩期间同样不会开始。
-     */
-    val canStartNextTurn: Boolean
-        get() = currentJob == null && !committed.value.isAwaitingToolApproval
-
-    /** A new exclusive operation must not replace work still settling, even after cancellation. */
-    internal val idleForExclusiveWork: Boolean
-        @Synchronized get() = canStartNextTurn && activeReply?.settled != false && activeJobs.isEmpty() &&
-            remotePermission.value == null && submittingMessage == null && inbox.state.value.items.isEmpty() &&
-            subagents.state.value.values.none { it.durationMs == null }
+    /** A notice is consumed only inside its owner. A queued personal input retains its own
+     * receipt until the same transaction has removed it and appended its history origin. */
+    internal fun startInbox(message: (QueuedMessage) -> Job, notices: () -> Job) = start(Opening.INBOX) {
+        when (val next = inbox.takeNext()) {
+            is InboxTurn.Message -> {
+                submittingMessage = next.message
+                try { message(next.message) } catch (error: Throwable) {
+                    returnUncommitted(next.message)
+                    throw error
+                }
+            }
+            InboxTurn.Notices -> notices()
+            null -> null
+        }
+    }
 
     internal val canSwitchPreset get() = idleForExclusiveWork
 
@@ -1103,30 +1121,10 @@ class ConversationSession(
         return currentJob?.also { it.cancel() }
     }
 
-    @Synchronized
-    fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
-        val previous = currentJob
-        if (job != null) _generationFailure.value = null
-        currentJob = job
-        if (job != null) activeJobs.add(job)
-        _execution.value = job?.let { RunningExecution(Uuid.random(), activity) }
-        if (cancelPrevious) previous?.cancel()
-        job?.invokeOnCompletion { cause ->
-            synchronized(this) {
-                activeJobs.remove(job)
-                // Also propagate cancellation when a queued coroutine never entered its body.
-                if (!cancelPrevious && cause is CancellationException) previous?.cancel()
-                // A replaced job must not clear or advance its successor.
-                if (currentJob === job) {
-                    currentJob = null
-                    _execution.value = null
-                    onGenerationFinished(id, cause)
-                    if (refCount.get() <= 0) scheduleIdleCheck()
-                }
-            }
-        }
-        job?.start()
-    }
+    /** Only stress tests may force an uncooperative predecessor. All normal work uses start/decide. */
+    @androidx.annotation.VisibleForTesting
+    internal fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) =
+        slot.replace(job, cancelPrevious, if (activity == SessionActivity.Compressing) Opening.MAINTENANCE else Opening.INBOX)
 
     fun getJob(): Job? = currentJob
 
@@ -1136,11 +1134,7 @@ class ConversationSession(
         _execution.value = execution.value?.copy(activity = activity)
     }
 
-    @Synchronized
-    fun cancelJobs(): List<Job> = activeJobs.toList().also { jobs ->
-        // Cancel waiters first so a predecessor finishing cannot start the next approval.
-        jobs.asReversed().forEach { it.cancel() }
-    }
+    fun cancelJobs(): List<Job> = slot.cancel()
 
     private fun scheduleIdleCheck() {
         idleCheckJob?.cancel()
@@ -1172,9 +1166,7 @@ class ConversationSession(
         activeReply = null
         _liveSupplementStep.value = null
         _preview.value = null
-        currentJob = null
-        _execution.value = null
-        cancelJobs()
+        slot.invalidate()
         subagents.clear()
         idleCheckJob?.cancel()
         idleCheckJob = null
@@ -1197,15 +1189,4 @@ enum class SessionActivity {
 
     /** 压缩上下文：手动或自动 */
     Compressing,
-}
-
-internal suspend fun afterPreviousGeneration(previous: Job?, block: suspend () -> Unit) {
-    try {
-        previous?.join()
-        block()
-    } catch (e: CancellationException) {
-        previous?.cancel()
-        withContext(NonCancellable) { previous?.join() }
-        throw e
-    }
 }

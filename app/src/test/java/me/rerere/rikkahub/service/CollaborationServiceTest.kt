@@ -27,6 +27,7 @@ import kotlinx.coroutines.ThreadContextElement
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -228,7 +229,8 @@ class CollaborationServiceTest {
         override val media = GeneratedMediaSaver { error("no images") }
         override suspend fun memory(id: String) = error("no memory")
         override suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean) =
-            chat.options(inputs, switchable, ToolEnvironment())
+            chat.options(inputs, switchable, if (chat.config?.workspaceId == localId)
+                ToolEnvironment(workspaceReady = true, localWorkspace = true) else ToolEnvironment())
         override suspend fun tools(
             resources: LocalResources, scope: LocalTurnScope, options: ConversationOptions, conversationId: Uuid,
             live: LiveTurn, currentHandoff: suspend () -> JsonObject, currentHistory: () -> Pair<ContextHistory, Uuid?>,
@@ -257,6 +259,85 @@ class CollaborationServiceTest {
             if (Mockito.mockingDetails(Log::class.java).isMock) null else Mockito.mockStatic(Log::class.java)
         override fun restoreThreadContext(context: CoroutineContext, oldState: MockedStatic<Log>?) {
             oldState?.close()
+        }
+    }
+
+    private val localId = Uuid.random()
+    private var local: me.rerere.rikkahub.data.repository.WorkspaceRepository? = null
+
+    @Test fun `one chat chooses client then native new and load then client through normal sends`() {
+        val workspace = me.rerere.rikkahub.data.db.entity.WorkspaceEntity(
+            localId.toString(), "fixture", "/fixture", "READY", 1, 1,
+        )
+        local = mock()
+        val first = AgentPipe("A6-reject") { it.replace("\"loadSession\":false", "\"loadSession\":true") }
+        val resume = AgentPipe("A2-message") { frame ->
+            if ("\"sessionId\":\"s-1\"" in frame && "\"id\":1" in frame) {
+                """{"jsonrpc":"2.0","id":1,"result":{}}"""
+            } else frame.replace("\"loadSession\":false", "\"loadSession\":true")
+                .replace("\"text\":\"Tw\"", "\"text\":\"visible-from-\"")
+                .replace("\"text\":\"o\"", "\"text\":\"B\"")
+        }
+        script = { _, index -> if (index == 1) write else null }
+        fixture {
+            val repo = checkNotNull(local)
+            Mockito.`when`(repo.getById(localId.toString())).thenReturn(workspace)
+            Mockito.`when`(repo.openAgent(workspace, "/workspace")).thenReturn(first, resume)
+            service.initialize(a)
+            suspend fun options() = checkNotNull(service.perform(a, ConversationAction.Options).options)
+            suspend fun prompt(value: String) { service.perform(a, ConversationAction.Send(text(value))) }
+            send()
+            val old = chat(a).pendingToolCalls.single().approvalId
+            approve(a)
+            assertEquals(listOf(a), writes)
+            val original = chat(a).messageNodes
+            service.perform(a, Choice.Workspace(localId))
+            assertTrue(options().canEnableAcp)
+            service.configureAcp(a, true, localId)
+            assertTrue(options().canGenerate)
+            assertFalse(options().exposed.functions)
+            assertFalse(service.handleToolApproval(a, old, true).await())
+            prompt("Count")
+            val card = service.observeAcpPermission(a).filterNotNull().first()
+            assertTrue(service.selectAcpPermission(a, card, card.options.last()))
+            settle()
+            val native = checkNotNull(db.repo.getConversationById(a))
+            assertEquals("s-1", native.config?.acp?.binding?.remoteSessionId)
+            assertEquals(original, native.messageNodes.take(original.size))
+            assertEquals("session/new", first.sent[1]["method"]?.jsonPrimitive?.content)
+            assertEquals(first.expected[2], first.sent[2])
+            assertTrue(first.closed)
+            assertEquals(2, turns("alpha").size)
+            prompt("Count")
+            settle()
+            assertEquals("session/load", resume.sent[1]["method"]?.jsonPrimitive?.content)
+            assertEquals(resume.expected.last(), resume.sent.last())
+            assertTrue(resume.closed)
+            val loaded = checkNotNull(db.repo.getConversationById(a))
+            assertEquals("visible-from-B", loaded.currentMessages.last().toText())
+            assertEquals(loaded.currentMessages.last().id, loaded.config?.acp?.binding?.tailMessageId)
+            val observations = loaded.messageNodes.drop(original.size).filterIndexed { n, _ -> n % 2 == 1 }
+            assertEquals(2, observations.size)
+            for (node in observations) {
+                val candidate = checkNotNull(node.candidates).single()
+                assertTrue(candidate.originals.all { it is me.rerere.rikkahub.data.model.RemoteObservation })
+                assertTrue(candidate.calls.isEmpty())
+            }
+            service.configureAcp(a, false, localId)
+            assertTrue(options().exposed.functions)
+            assertFalse(service.selectAcpPermission(a, card, card.options.first()))
+            assertFalse(service.handleToolApproval(a, old, true).await())
+            prompt("client-again")
+            settle()
+            val last = turns("alpha").last().body
+            assertTrue("client-again" in last && "visible-from-B" in last)
+            assertFalse("t-1" in last || "s-1" in last || "choice-a" in last)
+            assertEquals(listOf(a), writes)
+            assertEquals(3, turns("alpha").size)
+            val saved = checkNotNull(db.repo.getConversationById(a))
+            assertTrue(saved.config?.acp == null)
+            assertEquals(loaded.messageNodes, saved.messageNodes.take(loaded.messageNodes.size))
+            assertTrue(db.repo.readQueue(a).isEmpty())
         }
     }
 
@@ -323,7 +404,7 @@ class CollaborationServiceTest {
                         ChatRequestFactory(transport::getProviderByType, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,
-                        drafts, requestHost = { grantHost(it) }, diagnostics = ChatDiagnostics(scope) { dir })
+                        drafts, workspaceRepository = local, requestHost = { grantHost(it) }, diagnostics = ChatDiagnostics(scope) { dir })
                     for ((index, id) in listOf(a, b, c).withIndex()) {
                         val chat = store.awaitLoaded().newConversation(id, roles[index].id, null, models[index].id)
                         db.repo.insertConversation(chat)

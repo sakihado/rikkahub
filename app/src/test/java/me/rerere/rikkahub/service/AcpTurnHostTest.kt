@@ -331,10 +331,11 @@ class AcpTurnHostTest {
             store.beforeWrite = {
                 if (session.committed.value.config?.acp?.binding != null) throw IOException("binding")
             }
-            val outcome = async { runCatching { session.send(pipe) }.exceptionOrNull() }
+            val outcome = async { session.send(pipe) }
             val card = session.acpPermission.filterNotNull().first()
             assertTrue(session.selectPermission(card, card.options.last()))
-            assertTrue(outcome.await() is IOException)
+            assertEquals(TurnOutcome.Completed, outcome.await())
+            assertFalse(session.inbox.state.value.paused)
             pipe.verify()
             val saved = store.persisted!!.currentMessages.last()
             assertEquals(AssistantStopReason.COMPLETED, saved.stopReason)

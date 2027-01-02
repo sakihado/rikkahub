@@ -120,11 +120,8 @@ internal class ConversationTurnCoordinator(
             onDone: suspend () -> Unit = {},
             onError: suspend (Exception) -> Unit = { throw it },
         ): Boolean {
-            synchronized(session) {
-                if (session.getJob() != null || session.submittingMessage != null) {
-                    diagnostics?.progress(debugRequestId, "busy", DebugExecution.FAILED)
-                    return false
-                }
+            var stale = false
+            val started = session.start(Opening.REGENERATE) {
                 fun matches(chat: Conversation): Boolean {
                     val actual = chat.regenerateScope(messageId)
                     if (actual != null && actual == expectedScope) return true
@@ -132,7 +129,10 @@ internal class ConversationTurnCoordinator(
                     if (debugRequestId == null) onUnavailable()
                     return false
                 }
-                if (session.isInitialized && !matches(session.committed.value)) return false
+                if (session.isInitialized && !matches(session.committed.value)) {
+                    stale = true
+                    return@start null
+                }
                 val job = launchJob {
                     try {
                         session.resetReplyId()
@@ -160,9 +160,10 @@ internal class ConversationTurnCoordinator(
                 if (debugRequestId != null && diagnostics != null) {
                     job.invokeOnCompletion { cause -> diagnostics.finishUnstartedGeneration(debugRequestId, cause) }
                 }
-                session.setJob(job, cancelPrevious = false)
-                return true
+                job
             }
+            if (started == null && !stale) diagnostics?.progress(debugRequestId, "busy", DebugExecution.FAILED)
+            return started != null
         }
     }
 
@@ -204,7 +205,7 @@ internal class ConversationTurnCoordinator(
                 // Refuse an incompatible opening before consuming the durable row (including ACP).
                 if (queued.searchOnly) checkNotNull(source.config).chatTools(settings.localResources(source), searchOnly = true)
                 val previousIds = session.committed.value.messageNodes.mapTo(HashSet()) { it.selectedId }
-                val result = if (queued.answer && session.committed.value.config?.acp != null) {
+                val result = if (queued.answer && session.committed.value.driver() == TurnDriver.NATIVE) {
                     acp.send(session, queued) { prepared ->
                         diagnostics.record(conversationId, "initial_flush_ok", "persisted", requestId = receipt ?: editReceipt)
                         runTurn(
@@ -281,7 +282,6 @@ internal class ConversationTurnCoordinator(
             }
             session.returnUncommitted(queued)
         }
-        session.setJob(job)
         return job
     }
 
@@ -303,7 +303,7 @@ internal class ConversationTurnCoordinator(
                 session.update { it.appendNotices(notices) }
                 session.flush()
                 // A background notice must never start a CLI or be forwarded as a user prompt.
-                if (session.committed.value.config?.acp == null) runTurn(session)
+                if (session.committed.value.driver() == TurnDriver.CLIENT) runTurn(session)
                 emitGenerationDone(conversationId)
             } catch (e: ConversationRejected.Missing) {
                 Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
@@ -312,7 +312,6 @@ internal class ConversationTurnCoordinator(
                 reportFailure(session, e, R.string.error_title_generation)
             }
         }
-        session.setJob(job)
         return job
     }
 
@@ -407,32 +406,28 @@ internal class ConversationTurnCoordinator(
                 receipt.complete(false)
                 return receipt
             }
-            val previousJob = session.getJob()
             val hasOtherPendingTools = current.pendingToolCalls.any { it.approvalId != toolCallId }
             val version = session.baseVersion
 
-            val job = launchGenerationJob(conversationId, !hasOtherPendingTools) {
+            val job = session.decide(Opening.APPROVAL, { launchGenerationJob(conversationId, !hasOtherPendingTools, it) }) {
                 try {
-                    afterPreviousGeneration(previousJob) {
-                        ensureInitialized(session)
-                        val handled = turnEngine.resolveToolApproval(session, toolCallId, decision,
-                            canDecide = { session.baseVersion == version && !it.continuation(settingsStore.settingsFlow.value.selectedSource(it)).blocksDecision },
-                        ) { claim ->
-                            receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
-                            val replyId = claim.message.id
-                            val requestId = diagnostics.continuation(conversationId, replyId)
-                            diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
-                            runTurn(session, claim = claim, continuationReceipt = requestId)
-                        }
-                        receipt.complete(handled)
-                        if (handled) emitGenerationDone(conversationId)
+                    ensureInitialized(session)
+                    val handled = turnEngine.resolveToolApproval(session, toolCallId, decision,
+                        canDecide = { session.baseVersion == version && !it.continuation(settingsStore.settingsFlow.value.selectedSource(it)).blocksDecision },
+                    ) { claim ->
+                        receipt.complete(true) // The decision is durable; Web need not wait for another model turn.
+                        val replyId = claim.message.id
+                        val requestId = diagnostics.continuation(conversationId, replyId)
+                        diagnostics.record(conversationId, "tool_approval", if (approved) "approved" else "denied", requestId = requestId)
+                        runTurn(session, claim = claim, continuationReceipt = requestId)
                     }
+                    receipt.complete(handled)
+                    if (handled) emitGenerationDone(conversationId)
                 } catch (e: Exception) {
                     reportFailure(session, e, R.string.error_title_tool_approval)
                 }
             }
             job.invokeOnCompletion { receipt.complete(false) }
-            session.setJob(job, cancelPrevious = false)
         }
         return receipt
     }
@@ -510,6 +505,10 @@ internal class ConversationTurnCoordinator(
                     appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
                 }
 
+                override fun onAuxiliaryFailure(turnId: String, operation: String, error: Exception) {
+                    diagnostics.record(conversationId, "auxiliary", operation, turnId, debugRequestId, error = error)
+                }
+
                 override fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {
                     when (outcome) {
                         is TurnOutcome.Settled -> {
@@ -565,7 +564,7 @@ internal class ConversationTurnCoordinator(
             },
         ) prepare@{ conversation ->
             if (external != null) return@prepare external
-            if (conversation.config?.acp != null) throw AcpException(AcpFailure.TEXT)
+            if (conversation.driver() != TurnDriver.CLIENT) throw AcpException(AcpFailure.TEXT)
             val inputs = settingsStore.settingsFlow.value.chatInputs(conversation)
             // A queued send can suspend in the initial flush. Do not let a changed target
             // inherit the receipt checked at dequeue. A user-approved continuation is a new claim.

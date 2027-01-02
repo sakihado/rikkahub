@@ -112,7 +112,7 @@ internal fun Conversation.options(
     val acp = config.acp
     val target = resources.target
     val capabilities = target?.capabilities
-    val enabled = target != null
+    val enabled = driver() == TurnDriver.CLIENT && target != null
     val modelUnavailable = acp == null && !enabled && config.localProblem == null
     val resolution = config.chatTools(resources, inputs.searchOnly)
     val functions = resolution.functions
@@ -126,7 +126,7 @@ internal fun Conversation.options(
     if (config.workspaceId != null && !environment.workspaceReady) reasons += "工作区不可用"
     if (acp != null) {
         reasons += "ACP 不使用本地模型与工具"
-        if (acp.needsReset || !canAcp) reasons += "ACP 需要重置或重新选择工作区"
+        if (!acp.readyForTurn() || !canAcp) reasons += "ACP 需要重置或重新选择工作区"
     } else if (modelUnavailable) reasons += "模型或渠道不可用，请重新选择"
     else if (enabled && capabilities?.supportsFunctions != true) reasons += "当前模型不支持函数工具"
     if (config.workspaceHostAccess && !host) reasons += "当前环境不支持宿主访问或尚未授权"
@@ -184,7 +184,7 @@ internal fun Conversation.options(
         resolution = resolution,
         shieldModes = modes,
         canEnableAcp = canAcp && canSwitch,
-        canGenerate = if (acp == null) enabled else canAcp && !acp.needsReset && acp.backendId == me.rerere.rikkahub.data.model.AcpConfig.LOCAL,
+        canGenerate = if (driver() == TurnDriver.CLIENT) enabled else canAcp && acp?.readyForTurn() == true,
         modelUnavailable = modelUnavailable,
         canCompress = enabled,
         supportsBuiltInSearch = capabilities?.supportsBuiltInSearch == true,

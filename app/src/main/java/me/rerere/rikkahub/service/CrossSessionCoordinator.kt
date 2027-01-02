@@ -421,19 +421,16 @@ internal class CrossSessionCoordinator(
     fun handleApproval(observerId: Uuid, decision: DebugCardDecision) {
         val session = host.getOrCreateSession(observerId)
         synchronized(session) {
-            val previousJob = session.getJob()
             val version = session.baseVersion
-            val job = host.launchObserverJob(observerId) {
+            session.decide(Opening.REVIEW, { host.launchObserverJob(observerId, it) }) {
                 try {
-                    afterPreviousGeneration(previousJob) {
-                        host.ensureInitialized(session)
-                        if (session.baseVersion != version) return@afterPreviousGeneration
-                        val resolved = resolveDebugSend(session, decision, automatic = false) { claim ->
-                            host.continueObserverTurn(session, claim)
-                        }
-                        if (!resolved) return@afterPreviousGeneration
-                        host.emitObserverTurnDone(observerId)
+                    host.ensureInitialized(session)
+                    if (session.baseVersion != version) return@decide
+                    val resolved = resolveDebugSend(session, decision, automatic = false) { claim ->
+                        host.continueObserverTurn(session, claim)
                     }
+                    if (!resolved) return@decide
+                    host.emitObserverTurnDone(observerId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -441,7 +438,6 @@ internal class CrossSessionCoordinator(
                     host.reportObserverApprovalFailure(session, e)
                 }
             }
-            session.setJob(job, cancelPrevious = false)
         }
     }
 

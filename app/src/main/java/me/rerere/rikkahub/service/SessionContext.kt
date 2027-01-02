@@ -567,7 +567,9 @@ internal class ConversationContextController(
                 deliver(Result.failure(cause))
             }
         }
-        session.setJob(job, activity = SessionActivity.Compressing)
-        return job
+        return session.start(Opening.MAINTENANCE) { job } ?: run {
+            job.cancel()
+            error("会话正在生成或已变化")
+        }
     }
 }

@@ -19,6 +19,7 @@ import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.service.TurnBackend
 import me.rerere.rikkahub.service.TurnOutcome
+import me.rerere.rikkahub.service.readyForTurn
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceStdio
@@ -60,7 +61,7 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             if (queued.parts.isEmpty() || queued.parts.any { it !is UIMessagePart.Text }) throw AcpException(AcpFailure.TEXT)
             val incarnation = session.incarnation
             val selected = session.committed.value.config?.acp ?: reset()
-            if (selected.needsReset) reset()
+            if (!selected.readyForTurn()) reset()
             val previous = selected.binding
             val input = MessageNode(candidates = listOf(HistoryCandidate.input(queued.asHistoryInput())))
             // A brand-new chat must commit the actual first input, never a synthetic empty row.
@@ -87,7 +88,6 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
             if (!firstSend) session.flush(ConversationWriteReason.CHECKPOINT, ::validate)
             validate(session.committed.value)
             val target = resolve(source)
-            if (selected.backendId != AcpConfig.LOCAL) reset()
             if (previous != null) {
                 val tail = source.messageNodes.lastOrNull()?.currentMessage ?: reset()
                 if (previous.backendId != selected.backendId || previous.remoteSessionId.isBlank() ||
@@ -121,38 +121,37 @@ internal class AcpTurnHost(private val resolve: suspend (Conversation) -> AcpTar
                     backend = TurnBackend { history, sink ->
                         recheck()
                         if (history.lastOrNull()?.id != input.currentMessage.id) reset()
-                        backend.run(history, sink)
+                        backend.run(listOf(history.last()), sink)
                     },
                     senderName = "ACP",
                     onRemoteCheckpoint = { recheck() },
-                )
-                val outcome = run(prepared)
-                // TurnEngine has already acknowledged the exact terminal node. A missed save,
-                // replacement, local mutation or ambiguous tool result leaves the binding invalid.
-                if (outcome == TurnOutcome.Completed) {
-                    recheck()
-                    val rebound = session.update { latest ->
-                        validate(latest)
-                        val tail = latest.messageNodes.lastOrNull()?.currentMessage ?: reset()
-                        if (tail.id != session.replyMessageId.value || tail.stopReason != AssistantStopReason.COMPLETED ||
-                            tail.getTools().any { it.outcomeUnknown }
-                        ) reset()
-                        val binding = AcpSessionBinding(selected.backendId, backend.sessionId, target.fingerprint, tail.id)
-                        latest.copy(config = checkNotNull(latest.config).copy(acp = selected.copy(binding = binding)))
-                    }
-                    try {
-                        session.flush()
-                    } catch (error: Exception) {
-                        // Do not make an unacknowledged binding usable in memory on a failed save.
-                        session.tryUpdate { current ->
-                            val config = current.config ?: return@tryUpdate null
-                            if (config.acp !== rebound.config?.acp || incarnation != session.incarnation) return@tryUpdate null
-                            current.copy(config = config.copy(acp = selected.invalidated()))
+                    // A new load receipt is optional. Failure leaves reset required, never a
+                    // second generation outcome, and must not be retried on the next input.
+                    onCompleted = {
+                        recheck()
+                        val rebound = session.update { latest ->
+                            validate(latest)
+                            val tail = latest.messageNodes.lastOrNull()?.currentMessage ?: reset()
+                            if (tail.id != session.replyMessageId.value || tail.stopReason != AssistantStopReason.COMPLETED ||
+                                tail.getTools().any { it.outcomeUnknown }
+                            ) reset()
+                            val binding = AcpSessionBinding(selected.backendId, backend.sessionId, target.fingerprint, tail.id)
+                            latest.copy(config = checkNotNull(latest.config).copy(acp = selected.copy(binding = binding)))
                         }
-                        throw error
-                    }
-                }
-                outcome
+                        try {
+                            session.flush()
+                        } catch (error: Exception) {
+                            // Do not make an unacknowledged binding usable in memory on a failed save.
+                            session.tryUpdate { current ->
+                                val config = current.config ?: return@tryUpdate null
+                                if (config.acp !== rebound.config?.acp || incarnation != session.incarnation) return@tryUpdate null
+                                current.copy(config = config.copy(acp = selected.invalidated()))
+                            }
+                            throw error
+                        }
+                    },
+                )
+                run(prepared)
             }
         } finally {
             if (!accepted) session.returnUncommitted(queued)

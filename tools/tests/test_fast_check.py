@@ -197,6 +197,8 @@ class FastCheckTest(unittest.TestCase):
         result = self.run_check("pre-push")
         self.assert_success(result)
         self.assertIn(":tools:testDebugUnitTest", self.gradle_args())
+        self.assertIn(":app:testGithubDebugUnitTest", self.gradle_args())
+        self.assertIn(":app:compileGithubDebugAndroidTestKotlin", self.gradle_args())
 
     def test_storage_schema_checks_migration_and_consumers(self):
         self.write("core/storage/schemas/db/43.json")

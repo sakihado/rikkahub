@@ -26,7 +26,7 @@ def scopes(path):
     if path.startswith(('core/storage/src/', 'core/storage/schemas/')):
         return {'storage', 'app', 'device'}
     if path.startswith('capabilities/src/'):
-        return {'capabilities'}
+        return {'capabilities', 'app', 'device'} if rest.startswith('src/main/') else {'capabilities'}
     if path.startswith('app/src/test/'):
         return {'unit-compile'}
     if path.startswith(('app/src/main/', 'app/src/github/')):

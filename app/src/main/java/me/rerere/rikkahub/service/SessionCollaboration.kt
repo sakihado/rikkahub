@@ -477,12 +477,11 @@ internal class SessionCollaboration(
 
     /** Last lane in dispatchInbox. Leaving a busy/paused lane untouched is important: a job
      * completion will eventually re-enter here, not consume this result with the next step. */
-    fun dispatch(session: ConversationSession): Job? = synchronized(session) {
-        if (!session.existsInDatabase || !session.idleForExclusiveWork || !session.inbox.acceptsDirect()) return null
+    fun dispatch(session: ConversationSession): Job? = session.start(Opening.REPORT) {
         val wake = synchronized(this) {
             val item = grants.values.firstNotNullOfOrNull { grant ->
                 grant.pending.values.firstOrNull { it.destination.id == session.id }
-            } ?: return null
+            } ?: return@start null
             item.visit.grant.pending.remove(item.id)
             item
         }
@@ -497,7 +496,7 @@ internal class SessionCollaboration(
                 // found in memory. The originals, not this diagnostic, establish receipt.
                 failed(wake, "Delivery or execution not confirmed; check both conversations")
             }
-        }.also { session.setJob(it, cancelPrevious = false) }
+        }
     }
 
     private suspend fun receive(session: ConversationSession, wake: CollaborationWake) {
@@ -630,8 +629,7 @@ internal class SessionCollaboration(
         val proposal = grant.proposal
         val accepted = CompletableDeferred<Unit>()
         val issuer = currentCoroutineContext()
-        val job = synchronized(target) {
-            if (!target.existsInDatabase || !target.idleForExclusiveWork || !target.inbox.acceptsDirect()) rejected()
+        val job = target.start(Opening.ASSIGNMENT) {
             target.resetReplyId()
             launchJob(target.id) {
                 val saved = try {
@@ -670,8 +668,8 @@ internal class SessionCollaboration(
                         check(authorized(grant) && assignment.call in grant.dispatches && assignment.call !in grant.ended) { "Assignment authorization expired" }
                     }
                 })
-            }.also { target.setJob(it, cancelPrevious = false) }
-        }
+            }
+        } ?: rejected()
         job.invokeOnCompletion { cause ->
             if (!accepted.isCompleted) accepted.completeExceptionally(IllegalStateException("Assignment receipt unknown", cause))
         }

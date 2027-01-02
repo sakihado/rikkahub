@@ -46,13 +46,12 @@ internal fun ConversationSession.startBreakpointJob(
     messageId: Uuid,
     selected: (Conversation) -> ExecutionSource?,
     createLazyJob: (UIMessage) -> Job,
-): Boolean = synchronized(this) {
-    if (!isInitialized || getJob() != null) return false
+): Boolean = start(Opening.BREAKPOINT) {
+    if (!isInitialized) return@start null
     val chat = committed.value
-    if (chat.continuableId(selected(chat), running = false) != messageId) return false
-    setJob(createLazyJob(checkNotNull(chat.replyNode).currentMessage), cancelPrevious = false)
-    true
-}
+    if (chat.continuableId(selected(chat), running = false) != messageId) return@start null
+    createLazyJob(checkNotNull(chat.replyNode).currentMessage)
+} != null
 
 /** Short-lived claim held by a command across suspension. A decision is never a request to
  * resume whichever message happens to be last after a write. No independent mutable state. */

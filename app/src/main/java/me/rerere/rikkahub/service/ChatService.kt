@@ -833,17 +833,10 @@ internal class ChatService(
     /** 会话空闲时从收件箱开始下一轮：先发用户输入，只剩通知时单独开一轮 */
     private fun dispatchInbox(conversationId: Uuid): Job? {
         val session = sessionManager.get(conversationId) ?: return null
-        synchronized(session) {
-            if (!session.canStartNextTurn || session.submittingMessage != null) return null
-            return when (val next = session.inbox.takeNext() ?: return collaboration.dispatch(session)) {
-                is InboxTurn.Message -> {
-                    session.submittingMessage = next.message
-                    turnCoordinator.sendQueuedMessage(session, next.message)
-                }
-
-                InboxTurn.Notices -> turnCoordinator.sendQueuedNotices(session)
-            }
-        }
+        return session.startInbox(
+            message = { turnCoordinator.sendQueuedMessage(session, it) },
+            notices = { turnCoordinator.sendQueuedNotices(session) },
+        ) ?: collaboration.dispatch(session)
     }
 
     override fun handleDebugSendCardShown(observerId: Uuid, toolCallId: String) =

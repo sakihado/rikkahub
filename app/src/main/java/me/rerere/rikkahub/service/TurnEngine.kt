@@ -164,6 +164,7 @@ internal interface TurnCallbacks {
     fun onRetrying(turnId: String, attempt: RetryAttempt) {}
     fun onBackendReturned(turnId: String, reason: AgentFinishReason) {}
     suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {}
+    fun onAuxiliaryFailure(turnId: String, operation: String, error: Exception) {}
     fun onGenerationAborted(turnId: String, senderName: String) {}
     fun onOutcome(turnId: String, outcome: TurnOutcome, generatedReplyId: Uuid?) {}
 }
@@ -226,6 +227,18 @@ internal class TurnEngine(
         var senderName = ""
         var savedInFinally = false
         var terminalPublished = false
+        // A durable result must not re-enter failure settlement through one of its observers.
+        fun secondary(operation: String, error: Exception) {
+            try { callbacks.onAuxiliaryFailure(turnId, operation, error) } catch (_: Exception) { /* observational */ }
+        }
+        fun publish(outcome: TurnOutcome) {
+            try { callbacks.onOutcome(turnId, outcome, generatedReplyId) }
+            catch (error: Exception) { secondary("outcome", error) }
+        }
+        fun abort() {
+            try { callbacks.onGenerationAborted(turnId, senderName) }
+            catch (error: Exception) { secondary("abort", error) }
+        }
         fun publishTerminal(outcome: TurnOutcome) {
             if (terminalPublished || regenerateNodeId != null || outcome is TurnOutcome.AwaitingApproval ||
                 outcome == TurnOutcome.Paused) return
@@ -235,7 +248,8 @@ internal class TurnEngine(
             } ?: if (active?.target == null) confirmed?.messageNodes?.lastOrNull()?.selectedId else null
             if (opening == null) return
             terminalPublished = true
-            onTerminal(session, opening, outcome)
+            try { onTerminal(session, opening, outcome) }
+            catch (error: Exception) { secondary("report", error) }
         }
         callbacks.onTurnAccepted(turnId, stage)
         session.resetReplyId(breakpoint?.id ?: claim?.message?.id)
@@ -372,24 +386,22 @@ internal class TurnEngine(
                     session.processingStatus.value = null
                     val finished = session.finishGeneration(checkNotNull(active))
                     savedInFinally = true
-                    // Observers and auxiliary post-processing can fail independently of the
-                    // durable answer. Do not make either of them the source of a result.
-                    finishReason?.let { publishTerminal(it.toTurnOutcome()) }
-                    callbacks.onGenerationSaved(turnId, finished, senderName)
+                    try { callbacks.onGenerationSaved(turnId, finished, senderName) }
+                    catch (error: Exception) { secondary("notification", error) }
                 }
             }
 
             val outcome = checkNotNull(finishReason).toTurnOutcome()
-            callbacks.onOutcome(turnId, outcome, generatedReplyId)
-            if (outcome == TurnOutcome.StepLimitReached || outcome == TurnOutcome.Truncated) {
-                session.inbox.pause()
-            }
+            if (outcome == TurnOutcome.StepLimitReached || outcome == TurnOutcome.Truncated) session.inbox.pause()
+            publishTerminal(outcome)
+            publish(outcome)
             if (outcome == TurnOutcome.Completed) {
-                prepared.onCompleted(session.committed.value)
+                try { prepared.onCompleted(session.committed.value) }
+                catch (error: Exception) { secondary("follow_up", error) }
             }
             return outcome
         } catch (e: CancellationException) {
-            callbacks.onOutcome(turnId, TurnOutcome.Cancelled(stage), generatedReplyId)
+            publish(TurnOutcome.Cancelled(stage))
             withContext(NonCancellable) {
                 try {
                     session.persistInterruption(active, AssistantStopReason.CANCELLED)
@@ -399,11 +411,11 @@ internal class TurnEngine(
                 } catch (_: Exception) {
                 }
             }
-            callbacks.onGenerationAborted(turnId, senderName)
+            abort()
             throw e
         } catch (e: Throwable) {
             if (e !is Exception && e !is OutOfMemoryError) throw e
-            if (!savedInFinally) callbacks.onGenerationAborted(turnId, senderName)
+            if (!savedInFinally) abort()
             session.inbox.pause()
             try {
                 session.persistInterruption(active, AssistantStopReason.ERROR)
@@ -424,7 +436,7 @@ internal class TurnEngine(
             val failed = TurnOutcome.Failed(e, stage, resumeId, savedInFinally)
             session.recordFailure(owner, failed.terminal(turnId))
             publishTerminal(failed)
-            callbacks.onOutcome(turnId, failed, generatedReplyId)
+            publish(failed)
             return failed
         }
     }

@@ -880,6 +880,40 @@ class ConversationSessionTest {
         ),
     )
 
+    @Test fun `approval waits for release without replacing the slot of an unconfirmed save`() = runTest {
+        val id = Uuid.random()
+        var released = 0
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, FakeConversationStore(), {}, { _, _ -> released++ })
+        session.initialize(load = { Conversation.ofId(id) })
+        val entered = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Unit>()
+        val first = checkNotNull(session.start(Opening.INBOX) {
+            backgroundScope.launch(start = CoroutineStart.LAZY) {
+                entered.complete(Unit)
+                saved.await()
+            }
+        })
+        entered.await()
+        val original = session.jobToken
+        val second = session.decide(Opening.APPROVAL, { backgroundScope.launch(start = CoroutineStart.LAZY) { it() } }) {
+            assertTrue(first.isCompleted)
+            assertTrue(session.jobToken != null && session.jobToken != original)
+            assertTrue(session.stop(original).isEmpty())
+            assertEquals(0, released)
+        }
+        assertEquals(original, session.jobToken)
+        assertFalse(second.isCompleted)
+        assertNull(session.start(Opening.ASSIGNMENT) { error("direct claim stole slot") })
+        assertNull(session.start(Opening.INBOX) { error("dequeue stole slot") })
+        saved.complete(Unit)
+        second.join()
+        assertEquals(1, released)
+        assertNull(session.jobToken)
+    }
+
+    private fun ConversationSession.approval(scope: CoroutineScope, block: suspend () -> Unit) =
+        decide(Opening.APPROVAL, { body -> scope.launch(start = CoroutineStart.LAZY) { body() } }, block)
+
     @Test
     fun `stop does not resume queued approval when predecessor cancels immediately`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -889,10 +923,7 @@ class ConversationSessionTest {
             var saved = false
             val first = scope.launch(start = CoroutineStart.LAZY) { awaitCancellation() }
             session.setJob(first)
-            val second = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(first) { saved = true }
-            }
-            session.setJob(second, cancelPrevious = false)
+            val second = session.approval(scope) { saved = true }
             session.cancelJobs().forEach { it.join() }
             assertFalse(saved)
             assertTrue(first.isCancelled)
@@ -919,17 +950,11 @@ class ConversationSessionTest {
         try {
             val save = CompletableDeferred<Unit>()
             val decisions = mutableListOf<String>()
-            val first = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(null) {
-                    save.await()
-                    decisions.add("A")
-                }
+            val first = session.approval(scope) {
+                save.await()
+                decisions.add("A")
             }
-            session.setJob(first, cancelPrevious = false)
-            val second = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(first) { decisions.add("B") }
-            }
-            session.setJob(second, cancelPrevious = false)
+            val second = session.approval(scope) { decisions.add("B") }
             assertTrue(first.isActive)
             assertTrue(decisions.isEmpty())
             save.complete(Unit)
@@ -950,30 +975,23 @@ class ConversationSessionTest {
         val session = ConversationSession(id, Conversation.ofId(id), scope, FakeConversationStore(), {})
         try {
             val cleanup = CompletableDeferred<Unit>()
-            val first = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(null) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        withContext(NonCancellable) { cleanup.await() }
-                    }
+            val first = session.approval(scope) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { cleanup.await() }
                 }
             }
-            session.setJob(first, cancelPrevious = false)
-            val second = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(first) { error("Must not execute") }
-            }
-            session.setJob(second, cancelPrevious = false)
-            val third = scope.launch(start = CoroutineStart.LAZY) {
-                afterPreviousGeneration(second) { error("Must not execute") }
-            }
-            session.setJob(third, cancelPrevious = false)
-            val stopped = session.cancelJobs()
+            val second = session.approval(scope) { error("Must not execute") }
+            val third = session.approval(scope) { error("Must not execute") }
+            val stopped = scope.launch { session.cancelJobs().forEach { it.join() } }
             assertTrue(first.isCancelled)
             assertTrue(second.isCancelled)
-            assertFalse(third.isCompleted)
+            assertTrue(third.isCancelled)
+            assertFalse(stopped.isCompleted)
+            assertSame(first, session.getJob())
             cleanup.complete(Unit)
-            stopped.forEach { it.join() }
+            stopped.join()
             assertTrue(third.isCompleted)
             assertTrue(first.isCompleted)
             assertTrue(second.isCompleted)

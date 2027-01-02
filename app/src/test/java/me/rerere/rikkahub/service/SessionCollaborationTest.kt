@@ -111,7 +111,8 @@ class SessionCollaborationTest {
     private var duringDiscovery: suspend (Uuid) -> Unit = {}
     private val clients = OkHttpClient()
     private var beforeResponse: (Uuid) -> Unit = {}
-    private val receiverOutcomes = mutableListOf<TurnOutcome>()
+    private val received = mutableListOf<Pair<Uuid, TurnOutcome>>()
+    private val receiverOutcomes get() = received.map { it.second }
     private var starts = 0
     private var workspaceKey: String? = null
     private var beforeStart: suspend () -> Unit = {}
@@ -237,7 +238,7 @@ class SessionCollaborationTest {
                     starts++
                     beforeStart()
                 }
-                receiverOutcomes += run(session, confirmed = saved, guard = guard)
+                received += session.id to run(session, confirmed = saved, guard = guard)
             },
         )
     }
@@ -794,7 +795,11 @@ class SessionCollaborationTest {
         onComplete = { if (it == b.id) error("title failed") }
         send()
         drain()
-        assertTrue(receiverOutcomes.any { it is TurnOutcome.Failed })
+        // Both the worker and the director receiving its one report use runReceived.
+        assertEquals(2, received.size)
+        assertEquals(setOf(b.id to TurnOutcome.Completed, a.id to TurnOutcome.Completed), received.toSet())
+        assertFalse(b.inbox.state.value.paused)
+        assertNull(b.generationFailure.value)
         val report = a.chat.reports.single()
         assertTrue((report.parts.single() as UIMessagePart.Text).text.endsWith("done"))
         collaboration.settled(b, b.chat.order.call, TurnOutcome.Completed)
