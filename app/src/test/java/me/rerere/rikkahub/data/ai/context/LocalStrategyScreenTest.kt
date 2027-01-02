@@ -79,8 +79,9 @@ class LocalStrategyScreenTest : LocalStrategyReplay() {
         val all = runs.getValue(Rule.F)
         val early = runs.getValue(Rule.FIRST)
         val edge = runs.getValue(Rule.EDGE)
-        assertEquals(2_030_886, all.sumOf { it.input })
-        assertEquals(6_211_360, runs.getValue(Rule.C).sumOf { it.input })
+        // First lookup cue and four existing progress reminders with recent refs.
+        assertEquals(2_030_886 + C01.FOUR_REMINDERS_AND_LOOKUP, all.sumOf { it.input })
+        assertEquals(6_211_360 + C01.FOUR_REMINDERS_AND_LOOKUP, runs.getValue(Rule.C).sumOf { it.input })
         assertEquals(setOf("backlog-1"), all[1].removed - early[1].removed)
         assertEquals(setOf("recent-29-a", "recent-29-b"), all[1].removed - edge[1].removed)
         check(all.edits() == 1 && runs.getValue(Rule.TAIL).edits() > 1)
@@ -188,8 +189,9 @@ class LocalStrategyScreenTest : LocalStrategyReplay() {
             val runs = compare("slide$keep", sliding, slidingRules, keep)
             val fixed = runs.getValue(Rule.F)
             val wait = runs.getValue(Rule.WAIT)
-            assertEquals(if (keep == 0) 6_208_143 else 6_455_493, fixed.sumOf { it.input })
-            assertEquals(if (keep == 0) 6_224_115 else 6_479_445, runs.getValue(Rule.C).sumOf { it.input })
+            val cues = if (keep == 0) C01.FOUR_REMINDERS_AND_LOOKUP else C01.LOOKUP_CUE_TOKENS
+            assertEquals(cues + if (keep == 0) 6_208_143 else 6_455_493, fixed.sumOf { it.input })
+            assertEquals(cues + if (keep == 0) 6_224_115 else 6_479_445, runs.getValue(Rule.C).sumOf { it.input })
             check(wait[1].removed.isEmpty() && wait[1].choice.deferred == ResearchCode.WAIT_BATCH)
             check(wait[2].removed.containsAll(fixed[1].removed) && wait[2].removed.size > fixed[1].removed.size)
             val stopped = compare("short$keep", sliding.configure(steps = 2), listOf(Rule.F, Rule.WAIT), keep)

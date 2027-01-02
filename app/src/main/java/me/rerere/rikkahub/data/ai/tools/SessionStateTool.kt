@@ -135,19 +135,19 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
     ) = Tool(
         name = SESSION_STATE,
         description = """
-            临时记忆 / 会话工作笔记 (session working memory): this branch only, not files or long-term memory.
+            临时记忆 / 会话工作笔记: branch only, not files or long-term memory.
+            Alongside work, batch finished results (screened searches, wrong files, resolved logs) via
+            action="processed" + ref. Cleanup advice only, not progress, deletion or summary. Use activate + ref
+            for evidence still needed (e.g. comparisons); release only drops that dependency. No extra step.
             Use when asked to test/view/record. view even when empty. update phase fields (empty clears);
             Non-empty confirmed requires source in the same call. Use source="last_user" only if the latest user message confirms it.
-            Save useful findings, ruled-out causes (with evidence), hypotheses to check and next steps;
-            correct stale notes. Prefer alongside independent calls, separately if important. Not every step.
+            Save findings, ruled-out causes with evidence, hypotheses and next steps; correct stale notes.
+            Prefer alongside independent calls, separately if important. Not every step.
             decide ONLY for explicit user decisions spanning phases of this task: confirmed, scope, source;
             spell out the decision, link basis for shorthand or a new decision quoting a whole follow-up. Never promote temporary requests or reports.
             Replace via decide + target; revoke with later user source or expire when no longer applicable.
             end_phase clears phase notes and refs, not decisions or user agreements. No summary or permission.
-            activate needed refs; release only removes that dependency. Optional processed: batch completed
-            tool results no longer needed alongside other work. Advice only, not progress, deletion or a request
-            to summarize. Keep evidence for comparisons active. Accepted means staged;
-            check the next committed snapshot. Errors do not confirm a change.
+            Accepted means staged; check the next committed snapshot. Errors do not confirm a change.
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(buildJsonObject {
@@ -167,7 +167,7 @@ internal class SessionStateTool(private val research: () -> ContextResearch? = {
                             "basis" -> "Earlier message ref defining the choice, required unless quoting a standalone decision"
                             "target" -> "Active decision ID to replace, revoke or expire"
                             "reason" -> "Why revoke or expire"
-                            "ref" -> "Comma-separated refs (12 active or 12 processed per call). Also call:<unique tool call ID> or path:<unique read path>"
+                            "ref" -> "Comma-separated refs: t:… from history, call:<unique call ID>, path:<unique workspace_read_file path>. 12 active or 12 processed per call."
                             else -> "Update $key (max 600 characters)"
                         })
                     })

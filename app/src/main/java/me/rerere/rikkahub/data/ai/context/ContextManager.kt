@@ -4,12 +4,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import me.rerere.ai.agent.StepRequest
-import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.util.HistoryTrimStats
 import me.rerere.ai.util.TrimmableStepSize
+import me.rerere.rikkahub.data.ai.tools.CONVERSATION_HISTORY
+import me.rerere.rikkahub.data.ai.tools.SESSION_STATE
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MaintenanceRecord
@@ -203,19 +204,34 @@ internal class ContextManager(
         }
         // The hint is not an input to maintenance. Try it only on the chosen projection, using
         // the very same compiler pass and dispatch limits; never free space to accommodate it.
-        suspend fun finish(value: ContextHistory, record: MaintenanceRecord? = null): PreparedContext {
+        suspend fun finish(
+            value: ContextHistory, record: MaintenanceRecord? = null, changes: List<MaterialChange> = emptyList(),
+        ): PreparedContext {
             checkDispatch(request.budget)
-            // Recheck the actual hinted request, including framing and transport limits.
-            // Never spend space just reclaimed from the user's work.
             val high = minOf(initial.inputLimit, policy.triggerTokens.takeIf { it > 0 } ?: Int.MAX_VALUE)
-            if (!rejected && initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
-                request.step.params.tools.any { it.name == SESSION_STATE } && history.facts.remindProgress &&
-                request.beforeReplay.messages.isNotEmpty()) {
+            val tools = request.step.params.tools
+            // Only a new result reference warrants a lookup hint. Progress reminders still need
+            // room before maintenance; neither hint may trigger another cut or a retry.
+            val lookup = !rejected && changes.isNotEmpty() && tools.any { it.name == CONVERSATION_HISTORY } &&
+                history.introducesReferences(changes)
+            val hints = when {
+                rejected || request.beforeReplay.messages.isEmpty() -> emptyList()
+                lookup -> listOf(HISTORY_HINT)
+                initial.inputTokens < high && initial.bodyBytes < initial.bodyLimit &&
+                    tools.any { it.name == SESSION_STATE } && history.facts.remindProgress ->
+                    listOf(value.facts.progressHint(), PROGRESS_HINT).distinct()
+                else -> emptyList()
+            }
+            // Fall back to the plain reminder if refs don't fit. Measure from the same
+            // compiled input, never stack the two tails or re-run prompt tools.
+            for (hint in hints) {
                 try {
-                    val hinted = measure(value, compiled = request.beforeReplay.withProgressHint())
+                    val hinted = measure(value, compiled = request.beforeReplay.withContextHint(hint))
                     val budget = hinted.budget.forRewriteOf(initial)
-                    if (budget.fits && budget.canSendChat && budget.inputTokens <= high) {
+                    if (budget.fits && budget.canSendChat && budget.inputTokens <= high &&
+                        (!lookup || budget.improves(initial))) {
                         request = hinted.copy(budget = budget)
+                        break
                     }
                 } catch (error: ContextStateException) {
                     if (!error.budgetExceeded) throw error
@@ -321,7 +337,7 @@ internal class ContextManager(
         trace("trimmed_results", trimmed)
         trace("net_tokens", initial.localTokens - request.budget.localTokens)
         trace(result, request.budget.inputTokens)
-        return finish(candidate, MaintenanceRecord(
+        val record = MaintenanceRecord(
             System.currentTimeMillis(), reason, result, initial.localTokens, request.budget.localTokens,
             window.target, window.recentTokens, protected, window.batches.size, trimmed, elapsed(start),
             applied.afterTrim, applied.candidateGroups, applied.relaxed, plan.attempted,
@@ -329,8 +345,27 @@ internal class ContextManager(
             summaryCalls = if (plan.requiresModel) 1 else 0,
             folded = applied.targets.count { it.foldCall },
             decisionInput = initial.inputTokens, reportedBase = initial.reportedBase, inputBasis = initial.inputBasis,
-        ))
+        )
+        // A new handoff already points to history.
+        return finish(candidate, record, if (result == "handoff") emptyList() else applied.selection.local.changes)
     }
+}
+
+/** One lookup cue when an answer first gains references, not on every sliding-window cut.
+ * Group v2 originals by answer just like a legacy aggregate. No persistent reminder flag. */
+private fun ContextHistory.introducesReferences(changes: List<MaterialChange>): Boolean {
+    val answers = changes.mapNotNullTo(mutableSetOf()) { (from, to) ->
+        if (from.carriesResult && (to == Presentation.RESULT_REFERENCE || to == Presentation.SHORT_RECORD)) {
+            byId.getValue(from.source.messageId).answerOrInput
+        } else null
+    }
+    if (answers.isEmpty()) return false
+    for (unit in units) {
+        if (unit.representation != Representation.REFERENCE) continue
+        answers.remove(byId.getValue(unit.messageId).answerOrInput)
+        if (answers.isEmpty()) return false
+    }
+    return true
 }
 
 /** Inspect canonical, marked parts once. A partial handoff must not renumber the surviving tools. */
