@@ -1,6 +1,8 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.AccountCredentialProvider
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.OAuthCredential
@@ -15,7 +17,11 @@ import okhttp3.Route
 /** 账号类请求在 Bearer token 之外要带的鉴权头，401 重试时用新凭据重新写一遍 */
 internal typealias AccountHeaders = Request.Builder.(OAuthCredential) -> Unit
 
-private class AccountRequestTag(val setting: ProviderSetting.Account, val applyHeaders: AccountHeaders)
+private class AccountRequestTag(
+    val setting: ProviderSetting.Account,
+    val applyHeaders: AccountHeaders,
+    val beforeSend: (() -> Unit)?,
+)
 
 /** 账号类提供商的 client：请求被 401 拒绝时刷新一次 token 再重试 */
 internal fun OkHttpClient.withAccountAuthenticator(credentials: AccountCredentialProvider): OkHttpClient =
@@ -34,7 +40,8 @@ internal suspend fun Request.Builder.configureAccountAuth(
     val credential = credentials.getCredential(setting, rejectedAccessToken = null)
     headers(setting.mergeCustomHeaders(customHeaders))
     applyCredential(credential, applyHeaders)
-    tag(AccountRequestTag::class.java, AccountRequestTag(setting, applyHeaders))
+    val beforeSend = currentCoroutineContext()[GenerationBinding]?.beforeSend
+    tag(AccountRequestTag::class.java, AccountRequestTag(setting, applyHeaders, beforeSend))
 }
 
 private fun Request.Builder.applyCredential(credential: OAuthCredential, applyHeaders: AccountHeaders) {
@@ -56,6 +63,8 @@ private class AccountTokenAuthenticator(
             runBlocking { credentials.getCredential(tag.setting, rejectedAccessToken = rejected) }
         }.getOrNull() ?: return null
         if (credential.accessToken == rejected) return null
+        // This resend is outside the original coroutine. Decline it if the source expired while refreshing.
+        if (runCatching { tag.beforeSend?.invoke() }.isFailure) return null
         return response.request.newBuilder()
             .apply { applyCredential(credential, tag.applyHeaders) }
             .build()

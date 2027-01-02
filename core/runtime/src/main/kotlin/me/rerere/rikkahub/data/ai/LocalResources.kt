@@ -49,6 +49,10 @@ class AuxiliaryRequest(
     val reasoning: ReasoningLevel,
     private val current: () -> LocalExecutionTarget?,
 ) {
+    internal fun guardedBy(checkSource: () -> Unit) = AuxiliaryRequest(target, prompt, reasoning) {
+        current().also { checkSource() }
+    }
+
     fun requireCurrent() {
         check(target != null && current()?.requestKey == target.requestKey) { "模型或渠道已变更" }
     }

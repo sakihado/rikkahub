@@ -942,11 +942,10 @@ internal class ConversationSession(
     internal suspend fun setTitle(
         title: String,
         expectedIncarnation: Int = incarnation,
-        source: Conversation? = null,
+        source: MetadataSource? = null,
         persist: suspend (String) -> Unit,
     ) = updateMetadata(expectedIncarnation, { current ->
-        current.takeIf { source == null || it.title == source.title && it.messageNodes == source.messageNodes }
-            ?.copy(title = title)
+        current.takeUnless { source?.matches(it) == false }?.copy(title = title)
     }, { persist(it.title) }) { saved ->
         copy(title = saved.title)
     }
@@ -954,11 +953,10 @@ internal class ConversationSession(
     internal suspend fun setSuggestions(
         suggestions: List<String>,
         expectedIncarnation: Int = incarnation,
-        source: Conversation? = null,
+        source: MetadataSource? = null,
         persist: suspend (List<String>) -> Unit,
     ) = updateMetadata(expectedIncarnation, { current ->
-        current.takeIf { source == null || it.messageNodes == source.messageNodes }
-            ?.copy(chatSuggestions = suggestions)
+        current.takeUnless { source?.matches(it) == false }?.copy(chatSuggestions = suggestions)
     }, { persist(it.chatSuggestions) }) { saved ->
         copy(chatSuggestions = saved.chatSuggestions)
     }

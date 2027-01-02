@@ -23,6 +23,9 @@ class GenerationBinding(
     val check: suspend () -> Unit,
     val usageRecordId: Long?,
     val attemptId: kotlin.uuid.Uuid? = null,
+    // Opt in only for a synchronous guard which can also run on an HTTP authenticator thread.
+    // A normal generation's suspending attempt check must not run there.
+    val beforeSend: (() -> Unit)? = null,
 ) : AbstractCoroutineContextElement(Key) {
     constructor(check: suspend () -> Unit) : this(check, null)
     companion object Key : CoroutineContext.Key<GenerationBinding>

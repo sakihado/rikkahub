@@ -47,26 +47,22 @@ class ConversationMetaGenerator(
         conversation: Conversation,
         recentMessages: Int,
         source: UsageSource,
-    ): String = withContext(GenerationBinding { request.requireCurrent() }) {
-        request.requireCurrent()
+    ): String = withContext(GenerationBinding(
+        check = { request.requireCurrent() }, usageRecordId = null, beforeSend = request::requireCurrent,
+    )) {
         val model = target.model
         val providerSetting = target.setting
-        val result = usageRecorder.wrap(
+        val provider = usageRecorder.wrap(
             providerManager.getProviderByType(providerSetting),
             UsageTag(source, conversation.assistantId, conversation.id),
-        ).generateText(
-            providerSetting = providerSetting,
-            messages = listOf(
-                UIMessage.user(
-                    request.prompt.applyPlaceholders(
-                        "locale" to Locale.getDefault().displayName,
-                        "content" to ContextHistory(conversation).modelBranch
-                            .takeLast(recentMessages).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
-                    )
-                ),
-            ),
-            params = backgroundTextGenerationParams(model, conversation.id, request.reasoning),
         )
-        result.message.toText()
+        val prompt = request.prompt.applyPlaceholders(
+            "locale" to Locale.getDefault().displayName,
+            "content" to ContextHistory(conversation).modelBranch
+                .takeLast(recentMessages).joinToString("\n\n") { it.summaryAsText(maxLength = 500) },
+        )
+        val params = backgroundTextGenerationParams(model, conversation.id, request.reasoning)
+        request.requireCurrent()
+        provider.generateText(providerSetting, listOf(UIMessage.user(prompt)), params).message.toText()
     }
 }

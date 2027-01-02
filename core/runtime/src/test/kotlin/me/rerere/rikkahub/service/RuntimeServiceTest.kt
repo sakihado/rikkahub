@@ -107,9 +107,15 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
     override suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>) = rows.values.flatMap { it.collaborationHistory().reports }.filter { it.assignment in orders }
     override suspend fun diagnosticCandidates(observer: Uuid) = emptyList<Conversation>()
     override suspend fun updateTitle(id: Uuid, title: String) = error("no rename")
-    override suspend fun updatePinStatus(id: Uuid, pinned: Boolean) = error("no pin")
-    override suspend fun folderExists(folder: Uuid) = false
-    override suspend fun updateConversationFolderId(id: Uuid, folder: Uuid?) = false
+    private val folder = Uuid.random()
+    override suspend fun updatePinStatus(id: Uuid, pinned: Boolean) {
+        rows[id] = rows.getValue(id).copy(isPinned = pinned)
+    }
+    override suspend fun folderExists(folder: Uuid) = folder == this.folder
+    override suspend fun updateConversationFolderId(id: Uuid, folder: Uuid?): Boolean {
+        rows[id] = rows.getValue(id).copy(folderId = folder)
+        return true
+    }
     override suspend fun setArchived(id: Uuid, archived: Boolean) = error("no archive")
     override suspend fun isArchived(id: Uuid) = false
     override suspend fun insertFork(source: Conversation, build: (Set<String>, (String) -> String) -> Conversation) =
@@ -151,14 +157,46 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
     override fun recordFailure(error: Throwable) { error.printStackTrace() }
     override fun text(key: ChatText) = key.name
     override fun retryStatus(attempt: RetryAttempt) = "retry"
-    override suspend fun titleRequest(force: Boolean) = null
-    override suspend fun suggestionRequest() = null
+
+    private var metadataEnabled = false
+    private val titleWaiting = CompletableDeferred<Unit>()
+    private val readyTitle = CompletableDeferred<Unit>()
+    private val suggestionStarted = CompletableDeferred<Unit>()
+    private val releaseSuggestion = CompletableDeferred<Unit>()
+    private val submittedTitle = CopyOnWriteArrayList<String>()
+    private val submittedSuggestion = CopyOnWriteArrayList<String>()
+    private val savedTitle = CopyOnWriteArrayList<String>()
+    private val savedSuggestion = CopyOnWriteArrayList<String>()
+
+    private fun auxiliaryRequest(): AuxiliaryRequest {
+        val route = targetFor(models.first())
+        return AuxiliaryRequest(route, "", me.rerere.ai.core.ReasoningLevel.AUTO) { route }
+    }
+    override suspend fun titleRequest(force: Boolean): AuxiliaryRequest? {
+        if (!metadataEnabled) return null
+        titleWaiting.complete(Unit)
+        readyTitle.await()
+        return auxiliaryRequest()
+    }
+    override suspend fun suggestionRequest() = if (metadataEnabled) auxiliaryRequest() else null
     override suspend fun translationRequest() = error("no translation")
-    override suspend fun requestTitle(request: AuxiliaryRequest, conversation: Conversation) = error("no title request")
-    override suspend fun persistTitle(conversationId: Uuid, title: String) = error("no title request")
+
+    private fun branch(chat: Conversation) = ContextHistory(chat).modelBranch.joinToString { it.toText() }
+    override suspend fun requestTitle(request: AuxiliaryRequest, conversation: Conversation): String {
+        request.requireCurrent()
+        submittedTitle += branch(conversation)
+        return "title"
+    }
+    override suspend fun persistTitle(conversationId: Uuid, title: String) { savedTitle += title }
     override fun onTitleError(conversationId: Uuid, error: Throwable) = throw error
-    override suspend fun requestSuggestions(request: AuxiliaryRequest, conversation: Conversation) = null
-    override suspend fun persistSuggestions(conversationId: Uuid, suggestions: List<String>) = error("no suggestions")
+    override suspend fun requestSuggestions(request: AuxiliaryRequest, conversation: Conversation): List<String> {
+        request.requireCurrent()
+        submittedSuggestion += branch(conversation)
+        suggestionStarted.complete(Unit)
+        releaseSuggestion.await()
+        return listOf("suggestion-from-private-marker")
+    }
+    override suspend fun persistSuggestions(conversationId: Uuid, suggestions: List<String>) { savedSuggestion.addAll(suggestions) }
     override fun translatingPlaceholder() = ""
     override fun streamTranslation(request: AuxiliaryRequest, sourceText: String, targetLanguage: Locale, onPartial: (String) -> Unit) = emptyFlow<String>()
     override fun onTranslationError(conversationId: Uuid, error: Throwable) = throw error
@@ -243,8 +281,9 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
         }
     }
     private suspend fun reopen() { parent.cancelAndJoin(); open() }
-    private fun fixture(limit: Int? = null, block: suspend () -> Unit) = runBlocking {
-        rows[a] = seed(a, 0, limit)
+    private fun fixture(limit: Int? = null, metadata: Boolean = false, block: suspend () -> Unit) = runBlocking {
+        metadataEnabled = metadata
+        rows[a] = seed(a, 0, limit).let { if (metadata) it.copy(title = "") else it }
         rows[b] = seed(b, 1, limit)
         open()
         try { withTimeout(15000) { block() } } finally { parent.cancelAndJoin() }
@@ -456,5 +495,56 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
         reopen()
         assertEquals(order, rows.getValue(a).collaborationHistory().reports.single().assignment)
         assertEquals(4, sent.size)
+    }
+
+    private suspend fun pauseMetadata() {
+        send("private-marker")
+        titleWaiting.await()
+        suggestionStarted.await()
+        service.observeRunningIds().first { it.isEmpty() }
+        assertTrue(submittedTitle.isEmpty())
+        assertEquals(listOf("private-marker, alpha-answer"), submittedSuggestion)
+    }
+
+    private suspend fun finishMetadata() {
+        readyTitle.complete(Unit)
+        releaseSuggestion.complete(Unit)
+        settle()
+        assertEquals(1, sent.size)
+        assertEquals(1, submittedSuggestion.size)
+        assertTrue(service.errors.value.isEmpty())
+    }
+
+    @Test fun `exclusion during title preparation prevents dispatch and drops the in-flight suggestion`() = fixture(metadata = true) {
+        pauseMetadata()
+        val initial = rows.getValue(a)
+        val id = initial.messageNodes.first().selectedId
+        val version = checkNotNull(ContextHistory(initial).statusFor(id)).version
+        service.perform(a, ConversationAction.Context(ContextCommand(id, version, ContextAction.EXCLUDE)))
+        val excluded = rows.getValue(a)
+        assertTrue(id in excluded.contextState.excludedMessages)
+        assertEquals(initial.messageNodes, excluded.messageNodes)
+        assertEquals("alpha-answer", branch(excluded))
+        finishMetadata()
+        assertTrue(submittedTitle.isEmpty())
+        assertTrue(savedTitle.isEmpty())
+        assertTrue(savedSuggestion.isEmpty())
+        val current = checkNotNull(service.getConversation(a))
+        assertTrue(current.title.isBlank() && current.chatSuggestions.isEmpty())
+    }
+
+    @Test fun `pinning and moving a chat during preparation do not invalidate metadata`() = fixture(metadata = true) {
+        pauseMetadata()
+        service.toggleConversationPinned(a)
+        service.moveConversationToFolder(a, folder)
+        finishMetadata()
+        assertEquals(listOf("private-marker, alpha-answer"), submittedTitle)
+        assertEquals(listOf("title"), savedTitle)
+        assertEquals(listOf("suggestion-from-private-marker"), savedSuggestion)
+        val current = checkNotNull(service.getConversation(a))
+        assertTrue(current.isPinned)
+        assertEquals(folder, current.folderId)
+        assertEquals(savedTitle.single(), current.title)
+        assertEquals(savedSuggestion, current.chatSuggestions)
     }
 }

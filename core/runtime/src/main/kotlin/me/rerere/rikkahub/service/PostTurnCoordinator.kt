@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.rikkahub.data.ai.AuxiliaryRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.AuxiliaryRequest
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.withTranslation
 import java.util.Locale
@@ -43,6 +43,43 @@ interface PostTurnHost {
     suspend fun notifyMemoryConversationForked(conversation: Conversation)
 }
 
+private class ObsoleteMetadata : IllegalStateException("Metadata input is no longer current")
+
+/** The committed input to the fast model. Pinning and folder moves do not change it.
+ * Suggestions also remain valid when the title changes (including by the sibling request). */
+internal class MetadataSource(
+    val conversation: Conversation,
+    private val onlyTarget: String?,
+    private val forTitle: Boolean,
+) {
+    fun matches(current: Conversation): Boolean =
+        (!forTitle || current.title == conversation.title) &&
+            current.messageNodes == conversation.messageNodes &&
+            current.contextState.excludedMessages == conversation.contextState.excludedMessages
+
+    /** Recheck after settings load and on every actual send. Never retarget the request
+     * to newer messages or substitute a different destination for protected material. */
+    suspend fun <T> generate(
+        session: ConversationSession,
+        incarnation: Int,
+        request: AuxiliaryRequest,
+        send: suspend (AuxiliaryRequest, Conversation) -> T?,
+    ): T? {
+        if (onlyTarget != null && request.target?.requestKey != onlyTarget) return null
+        fun current() = !session.deleted && session.incarnation == incarnation && matches(session.committed.value)
+        if (!current()) return null
+        val bound = request.guardedBy { if (!current()) throw ObsoleteMetadata() }
+        return try {
+            send(bound, conversation)
+        } catch (error: Exception) {
+            // A refused account retry can surface the original 401. Don't suppress real
+            // cancellation, failures of a current request or errors in the separate write.
+            if (error is CancellationException || error !is ObsoleteMetadata && current()) throw error
+            null
+        }
+    }
+}
+
 /**
  * Owns post-generation and message-level auxiliary AI tasks:
  * auto-title generation, chat suggestions, memory consolidation scheduling, and translation.
@@ -62,9 +99,10 @@ internal class PostTurnCoordinator(
     ) {
         // A fast-model preference is not authorization to share collaboration material.
         // Bind both optional tasks to the completed branch and its actual main request key.
-        val source = MetadataSource(committed, onlyTarget)
-        sessions.launchWithSession(conversationId) { generateTitle(conversationId, force = false, source) }
-        sessions.launchWithSession(conversationId) { generateSuggestion(conversationId, source) }
+        val title = MetadataSource(committed, onlyTarget, forTitle = true)
+        val suggestions = MetadataSource(committed, onlyTarget, forTitle = false)
+        sessions.launchWithSession(conversationId) { generateTitle(it, force = false, title) }
+        sessions.launchWithSession(conversationId) { generateSuggestion(it, suggestions) }
         if (enableMemory) {
             host.scheduleMemoryOnTurnFinished(committed)
         }
@@ -78,52 +116,40 @@ internal class PostTurnCoordinator(
         host.notifyMemoryConversationForked(fork)
     }
 
-    private class MetadataSource(val committed: Conversation, val onlyTarget: String?) {
-        fun allows(chat: Conversation, request: AuxiliaryRequest): Boolean =
-            committed.messageNodes == chat.messageNodes && (onlyTarget == null || request.target?.requestKey == onlyTarget)
-    }
-
-    suspend fun generateTitle(conversationId: Uuid, force: Boolean = false) = generateTitle(conversationId, force, null)
+    suspend fun generateTitle(conversationId: Uuid, force: Boolean = false) =
+        sessions.withSession(conversationId) { generateTitle(it, force, null) }
 
     private suspend fun generateTitle(
-        conversationId: Uuid, force: Boolean, source: MetadataSource?,
+        session: ConversationSession, force: Boolean, completed: MetadataSource?,
     ): Unit = withContext(ioDispatcher) {
-        sessions.withSession(conversationId) { session ->
-            initialize(session)
-            val incarnation = session.incarnation
-            val conversation = session.committed.value
-            if (!force && conversation.title.isNotBlank()) return@withSession
+        initialize(session)
+        val incarnation = session.incarnation
+        val source = completed ?: MetadataSource(session.committed.value, onlyTarget = null, forTitle = true)
+        if (!force && source.conversation.title.isNotBlank()) return@withContext
 
-            val request = host.titleRequest(force) ?: return@withSession
-            if (source != null && !source.allows(conversation, request)) return@withSession
-            runCatching {
-                val title = host.requestTitle(request, conversation)
-                session.setTitle(title, incarnation, conversation) { host.persistTitle(conversationId, it) }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                error.printStackTrace()
-                host.onTitleError(conversationId, error)
-            }
+        val request = host.titleRequest(force) ?: return@withContext
+        try {
+            val title = source.generate(session, incarnation, request, host::requestTitle) ?: return@withContext
+            session.setTitle(title, incarnation, source) { host.persistTitle(session.id, it) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            error.printStackTrace()
+            host.onTitleError(session.id, error)
         }
     }
 
-    private suspend fun generateSuggestion(conversationId: Uuid, source: MetadataSource): Unit = withContext(ioDispatcher) {
-        sessions.withSession(conversationId) { session ->
-            runCatching {
-                val request = host.suggestionRequest() ?: return@runCatching
-
-                initialize(session)
-                val incarnation = session.incarnation
-                val conversation = session.committed.value
-                if (!source.allows(conversation, request)) return@runCatching
-                val suggestions = host.requestSuggestions(request, conversation)
-                    ?: return@runCatching
-
-                session.setSuggestions(suggestions, incarnation, conversation) { host.persistSuggestions(conversationId, it) }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                error.printStackTrace()
-            }
+    private suspend fun generateSuggestion(
+        session: ConversationSession, source: MetadataSource,
+    ): Unit = withContext(ioDispatcher) {
+        try {
+            val incarnation = session.incarnation
+            val request = host.suggestionRequest() ?: return@withContext
+            initialize(session)
+            val suggestions = source.generate(session, incarnation, request, host::requestSuggestions) ?: return@withContext
+            session.setSuggestions(suggestions, incarnation, source) { host.persistSuggestions(session.id, it) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            error.printStackTrace()
         }
     }
 

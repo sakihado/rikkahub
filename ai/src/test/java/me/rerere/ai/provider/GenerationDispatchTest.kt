@@ -4,6 +4,9 @@ import java.io.IOException
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.providers.configureAccountAuth
+import me.rerere.ai.provider.providers.withAccountAuthenticator
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -174,6 +177,31 @@ class GenerationDispatchTest {
         val failure = runCatching { manager.getProviderByType(route).streamText(route, input, params).toList() }.exceptionOrNull()
         assertTrue(failure is IOException)
         assertEquals("lost SSE connection", failure?.message)
+    }
+
+    @Test
+    fun `account retry honors the source guard after the refreshed credential returns`() = runTest {
+        suspend fun retry(expire: Boolean): Request? {
+            var allowed = true
+            val account = ProviderSetting.Grok(credential = OAuthCredential("initial"))
+            val credentials = AccountCredentialProvider { _, rejected ->
+                if (rejected == null) OAuthCredential("initial") else {
+                    assertEquals("initial", rejected)
+                    allowed = !expire
+                    OAuthCredential("refreshed")
+                }
+            }
+            val request = withContext(GenerationBinding({}, null, beforeSend = { check(allowed) })) {
+                Request.Builder().url("https://test.invalid/responses").apply {
+                    configureAccountAuth(credentials, account, emptyList()) {}
+                }.build()
+            }
+            val rejected = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(401).message("expired").build()
+            // Use the actual authenticator outside the generating coroutine, without network IO.
+            return OkHttpClient().withAccountAuthenticator(credentials).authenticator.authenticate(null, rejected)
+        }
+        assertEquals("Bearer refreshed", retry(false)?.header("Authorization"))
+        assertEquals(null, retry(true))
     }
 
     @Test

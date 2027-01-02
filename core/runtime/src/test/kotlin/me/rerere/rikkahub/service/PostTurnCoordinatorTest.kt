@@ -149,6 +149,40 @@ class PostTurnCoordinatorTest {
     }
 
     @Test
+    fun `forced title waiting behind an exclusion write rechecks the committed input under the lock`() = runTest {
+        val question = UIMessage.user("private-marker")
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(MessageNode.of(question)))
+        val host = Harness(this, initial)
+        host.ensureInitialized(host.session)
+        val post = PostTurnCoordinator(this, host, host.sessions, host::ensureInitialized, UnconfinedTestDispatcher(testScheduler))
+        val response = CompletableDeferred<String>()
+        val commit = CompletableDeferred<Unit>()
+        host.onRequestTitle = { _, _ -> response.await() }
+        host.store.beforeWrite = { commit.await() }
+        val title = launch { post.generateTitle(initial.id, force = true) }
+        testScheduler.runCurrent()
+        assertEquals(1, host.titleRequests)
+        val exclusion = launch {
+            host.session.writeContext { chat ->
+                chat.copy(contextState = chat.contextState.copy(excludedMessages = setOf(question.id)))
+            }
+        }
+        testScheduler.runCurrent()
+        response.complete("too late")
+        testScheduler.runCurrent()
+        // The response is already available, but SQL has not yet acknowledged the edit.
+        assertTrue(title.isActive && exclusion.isActive)
+        assertTrue(host.session.committed.value.contextState.excludedMessages.isEmpty())
+        commit.complete(Unit)
+        exclusion.join()
+        title.join()
+        assertEquals(setOf(question.id), host.session.committed.value.contextState.excludedMessages)
+        assertTrue(host.session.committed.value.title.isBlank())
+        assertTrue(host.persistedTitles.isEmpty())
+        assertTrue(host.titleErrors.isEmpty())
+    }
+
+    @Test
     fun `onTurnCompleted updates column metadata without flushing concurrent streaming preview`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val userMsg = UIMessage.user("Hello")
@@ -236,6 +270,10 @@ class PostTurnCoordinatorTest {
         assertEquals(listOf("Generated Title"), harness.persistedTitles)
         assertEquals("", harness.session.committed.value.title)
 
+        // Do not ask a deleted session to generate a title to exercise the error path.
+        coordinator.generateTitle(initial.id, force = true)
+        assertEquals(2, harness.titleRequests)
+        harness.session.replace(initial, existsInDatabase = true) {}
         val failure = IOException("fast model timeout")
         harness.onRequestTitle = { _, _ -> throw failure }
         coordinator.generateTitle(initial.id, force = true)

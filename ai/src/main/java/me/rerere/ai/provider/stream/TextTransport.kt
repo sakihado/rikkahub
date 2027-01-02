@@ -1,9 +1,11 @@
 package me.rerere.ai.provider.stream
 
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.ProviderProtocol
 import me.rerere.ai.provider.ToolTermination
 import me.rerere.ai.provider.toolTermination
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -54,12 +56,18 @@ internal fun JsonElement.generationError(event: String? = null): HttpException? 
     return if (failed) parseErrorDetail() else null
 }
 
+/** Provider preparation can suspend (e.g. account credentials) after the initial check. */
+private suspend fun Request.checkedForDispatch(): Request {
+    currentCoroutineContext()[GenerationBinding]?.beforeSend?.invoke()
+    return this
+}
+
 /** Only text generation. Preserve both the original diagnostic and the HTTP status. */
 internal suspend fun OkHttpClient.generateJson(
     request: Request,
     errorMessage: (String) -> String = { it },
     validate: (JsonObject) -> Unit = {},
-): JsonObject = newCall(request).await().use { response ->
+): JsonObject = newCall(request.checkedForDispatch()).await().use { response ->
     val text = response.body.string()
     if (!response.isSuccessful) throw HttpException(
         errorMessage("Failed to get response: ${response.code} $text"),
@@ -83,7 +91,7 @@ internal fun OkHttpClient.streamChunks(
     request: suspend () -> Request,
 ): Flow<StreamChunk> = callbackFlow {
     val state = decoder()
-    val source = newEventSource(request(), object : EventSourceListener() {
+    val source = newEventSource(request().checkedForDispatch(), object : EventSourceListener() {
         private var status: Int? = null
         // The SSE reader may drain buffered frames before awaitClose cancels the source.
         private var terminal = false

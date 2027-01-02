@@ -28,7 +28,7 @@
 | 流式内容、审批与落盘 | `service/TurnEngine` 归约 `TurnEvent`；`ConversationSession` 分开维护已提交状态与流式预览。副作用前的 `StepCheckpointed` 不能用预览或异步保存代替 |
 | 页面和 Web 看到了什么 | `observeDisplay`、`observeStream`、`web/routes/ConversationStreamRoute.kt`。`replyMessageId` 标出操作对象，同代同版本的 `reply_action` 只刷新操作提示，`options_changed` 只让浏览器重查有效选项。附件编辑看 `restoreWebParts`；现场检查见[跨对话调试](../conversation-debugging.md) |
 | 外部 Agent | Runtime 的 `AcpTurnHost` 先失效旧绑定，通过 App `AndroidAcp` 提供的目标交给 `:acp` 的 `workspaceTarget`、`AcpBackend` 处理连接和协议事件。终态提交后才能重绑。远端工具显示不等于本地派发 |
-| 生成结束后的工作 | `service/PostTurnCoordinator` 决定时序，`ConversationSession.updateMetadata` 在写锁内复核目标；App `ServicePostTurnHost` 提供实际辅助请求、持久化与文案。按请求记账另看 `data/ai/UsageRecorder` |
+| 生成结束后的工作 | `PostTurnCoordinator` 决定时序。标题与建议经 `MetadataSource` → App `ServicePostTurnHost` / `ConversationMetaGenerator` → `GenerationBinding` 复核派发；`ConversationSession.updateMetadata` 持锁复核同一份来源。见[会话与宿主的边界](../mechanisms/execution.md#会话与宿主的边界)。按请求记账另看 `data/ai/UsageRecorder` |
 
 核对选路别只看聊天入口。从 `getProviderByType`、`generateText` / `streamText` 反查 `TranslationHandler`、`ConversationMetaGenerator`、`ImageOcr`、`MemoryConsolidator`、委派和摘要。`findProvider` 可用于查归属，不证明目标可执行；设置页 `ProviderConnectionTester` 用的是编辑草稿，不代表会话实际选路。
 

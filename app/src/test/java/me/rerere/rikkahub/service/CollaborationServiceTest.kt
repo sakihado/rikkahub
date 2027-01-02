@@ -6,6 +6,8 @@ import android.content.Intent
 import android.util.Log
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.ContinuationInterceptor
@@ -60,6 +62,7 @@ import me.rerere.ai.provider.GoogleToolPolicy
 import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.OAuthCredential
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
@@ -77,6 +80,8 @@ import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.TranslationHandler
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.personalInput
@@ -172,6 +177,9 @@ class CollaborationServiceTest {
     )
     private fun JsonObject.nativeSearch() = "googleSearch" in this["tools"].toString()
 
+    private var awaitAuxiliary: () -> Unit = {}
+    private var credential: suspend () -> OAuthCredential = { error("no account") }
+
     private fun transport(): ProviderManager {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
@@ -207,6 +215,13 @@ class CollaborationServiceTest {
                 it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
             }
             sent += Request(name, chain.request().url.host, body, tools)
+            if (tools.isEmpty()) awaitAuxiliary()
+            if (chain.request().url.host == "claude.invalid") {
+                val reason = if (auxiliary.size == 1) "pause_turn" else "end_turn"
+                val data = """{"id":"test","model":"$name","stop_reason":"$reason","content":[{"type":"text","text":"part"}]}"""
+                return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .body(data.toResponseBody("application/json".toMediaType())).build()
+            }
             val n = turns(name).size
             val call = if (tools.isEmpty()) null else script(name, n)?.takeIf { it.first in tools }
             val output = if (call == null) {
@@ -224,7 +239,7 @@ class CollaborationServiceTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(response.toResponseBody("application/json".toMediaType())).build()
         }.build()
-        return ProviderManager(client, null) { _, _ -> error("no account") }
+        return ProviderManager(client, null) { _, _ -> credential() }
     }
 
     private val host = object : ChatRequestHost {
@@ -1081,6 +1096,109 @@ class CollaborationServiceTest {
         settle()
         assertEquals(2, packets.size)
         assertTrue("dependency-v2" !in db.reopen(a).messageNodes.toString())
+    }
+
+    private suspend fun excludeQuestion() {
+        val before = chat(a)
+        val id = before.messageNodes.first().selectedId
+        val version = checkNotNull(ContextHistory(before).statusFor(id)).version
+        service.perform(a, ConversationAction.Context(ContextCommand(id, version, ContextAction.EXCLUDE)))
+        val disk = checkNotNull(db.repo.getConversationById(a))
+        assertTrue(id in disk.contextState.excludedMessages)
+        assertTrue(ContextHistory(disk).modelBranch.none { "private-example" in it.toText() })
+        assertTrue(disk.title.isBlank() && disk.chatSuggestions.isEmpty())
+    }
+
+    /** Hold the real HTTP response(s), not the call that applies the result. */
+    private suspend fun holdMetadata(count: Int, edit: suspend () -> Unit) {
+        val paused = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        awaitAuxiliary = {
+            if (auxiliary.size == count) paused.complete(Unit)
+            check(release.await(12, TimeUnit.SECONDS))
+        }
+        try {
+            service.perform(a, ConversationAction.Send(text("private-example")))
+            paused.await()
+            service.observeRunningIds().first { it.isEmpty() }
+            assertEquals(count, auxiliary.size)
+            assertTrue(auxiliary.all { "private-example" in it.body })
+            edit()
+        } finally {
+            release.countDown()
+        }
+        settle()
+        assertEquals(1, turns("alpha").size)
+    }
+
+    private suspend fun assertMetadata(title: String, suggestions: List<String>, excluded: Boolean) {
+        val memory = chat(a)
+        val loaded = db.reopen(a)
+        for (snapshot in listOf(memory, loaded)) {
+            assertEquals(excluded, snapshot.messageNodes.first().selectedId in snapshot.contextState.excludedMessages)
+            assertEquals(title, snapshot.title)
+            assertEquals(suggestions, snapshot.chatSuggestions)
+        }
+    }
+
+    @Test fun `in-flight metadata is saved while its input remains visible`() = finishAfterEdit(false)
+    @Test fun `excluding a message rejects both late responses in memory and after SQLite reopen`() = finishAfterEdit(true)
+
+    private fun finishAfterEdit(exclude: Boolean) = fixture(metadata = true) {
+        store.update { it.copy(fastModelId = fast.id) }
+        script = { _, _ -> null }
+        holdMetadata(2) {
+            assertTrue(auxiliary.all { it.host == "other.invalid" && it.model == fast.modelId })
+            assertEquals(1, auxiliary.count { "TITLE" in it.body })
+            assertEquals(1, auxiliary.count { "SUGGEST" in it.body })
+            val before = chat(a)
+            assertTrue(before.title.isBlank() && before.chatSuggestions.isEmpty())
+            if (exclude) excludeQuestion()
+        }
+        assertEquals(2, auxiliary.size)
+        if (exclude) assertMetadata("", emptyList(), true) else assertMetadata("metadata", listOf("metadata"), false)
+    }
+
+    @Test fun `pause turn normally continues with the same input`() = continueMetadata(false)
+    @Test fun `exclusion prevents provider pause turn from replaying the title prompt`() = continueMetadata(true)
+
+    private fun continueMetadata(exclude: Boolean) = fixture(metadata = true) {
+        val claude = ProviderSetting.Claude(models = listOf(fast), apiKey = "test", baseUrl = "https://claude.invalid/v1")
+        store.update { it.copy(enableSuggestion = false, fastModelId = fast.id, providers = listOf(main, claude)) }
+        script = { _, _ -> null }
+        holdMetadata(1) {
+            assertEquals("claude.invalid", auxiliary.single().host)
+            if (exclude) excludeQuestion()
+        }
+        assertEquals(if (exclude) 1 else 2, auxiliary.size)
+        if (!exclude) assertTrue("private-example" in auxiliary.last().body && "part" in auxiliary.last().body)
+        assertMetadata(if (exclude) "" else "partpart", emptyList(), exclude)
+    }
+
+    @Test fun `exclusion while waiting for JSON account credentials prevents the first send`() = waitForCredentials(false)
+    @Test fun `exclusion while waiting for SSE account credentials prevents the first send`() = waitForCredentials(true)
+
+    private fun waitForCredentials(stream: Boolean) = fixture(metadata = true) {
+        val fake = OAuthCredential("offline", accountId = "local")
+        val account = if (stream) ProviderSetting.ChatGPT(models = listOf(fast), credential = fake)
+            else ProviderSetting.Grok(models = listOf(fast), credential = fake)
+        store.update { it.copy(enableSuggestion = false, fastModelId = fast.id, providers = listOf(main, account)) }
+        script = { _, _ -> null }
+        val waiting = CompletableDeferred<Unit>()
+        val ready = CompletableDeferred<Unit>()
+        credential = { waiting.complete(Unit); ready.await(); fake }
+        try {
+            service.perform(a, ConversationAction.Send(text("private-example")))
+            waiting.await()
+            service.observeRunningIds().first { it.isEmpty() }
+            excludeQuestion()
+        } finally {
+            ready.complete(Unit)
+        }
+        settle()
+        assertEquals(1, turns("alpha").size)
+        assertTrue(auxiliary.isEmpty())
+        assertMetadata("", emptyList(), true)
     }
 
     @Test fun `normal conversation still uses configured fast route`() = fixture(metadata = true) {
