@@ -14,7 +14,7 @@ import kotlin.uuid.Uuid
 /** A durable, conversation-scoped archive for large tool outputs. */
 class ToolOutputStore private constructor(
     private val root: File,
-) {
+) : ArchiveReader {
     constructor(context: Context) : this(
         // Do not expose durable archives through the shared /tool_outputs workspace mount.
         File(context.filesDir, DIRECTORY)
@@ -54,11 +54,11 @@ class ToolOutputStore private constructor(
     }
 
     /** The reader resolves a visible metadata record first. Never interpret a ref or a tool path as a file. */
-    suspend fun <T> withArchive(
+    override suspend fun <T> withArchive(
         conversationId: Uuid,
         archiveId: String,
-        expectedBytes: Long? = null,
-        prefix: String = "",
+        expectedBytes: Long?,
+        prefix: String,
         block: suspend HistoryText.() -> T,
     ): T = withContext(Dispatchers.IO) {
         if (!isValidToolArchiveId(archiveId)) throw IOException("Invalid archive id")

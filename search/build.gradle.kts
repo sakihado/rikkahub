@@ -33,6 +33,7 @@ configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configu
 }
 
 dependencies {
+    api(project(":core:model"))
     implementation(project(":ai"))
     implementation(project(":common"))
     implementation(libs.okhttp)

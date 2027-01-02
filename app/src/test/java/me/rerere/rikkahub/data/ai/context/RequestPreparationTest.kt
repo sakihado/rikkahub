@@ -138,7 +138,7 @@ class RequestPreparationTest {
         val chat = Conversation(assistantId = role.id, messageNodes = messages.map { it.toMessageNode() }).bindConfig(settings)
         val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
             goal = MaintenanceGoal.MAX, includeAttachments = true)
-        val (plan, preview) = chat.manualPlan(checkNotNull(settings.localTarget(chat)), options, MaintenanceOrigin.USER)
+        val (plan, preview) = chat.manualPlan(checkNotNull(settings.localTarget(chat)), options, MaintenanceOrigin.USER, meter = AppRequestMeter)
         assertEquals(1, preview.attachments)
         assertEquals(0, plan.attachments.single().partIndex)
         assertEquals(0L, plan.attachments.single().bytes)
@@ -155,6 +155,7 @@ class RequestPreparationTest {
         val compiler = PromptCompiler("", null, null, TurnAttachments(
             ProviderCapabilities.resolve(provider, model), { _, _, _, _ -> error("no books") },
             { conversions++; File(URI(it.url)).readText() },
+            mediaRevision = AppRequestMeter.files::mediaRevision,
         ))
         val manager = ContextManager(provider, meter = AppRequestMeter) { _, _ -> error("no summary") }
         val params = TextGenerationParams(model, sessionId = "media-revision")

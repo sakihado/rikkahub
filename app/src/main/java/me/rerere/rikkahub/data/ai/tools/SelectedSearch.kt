@@ -7,5 +7,5 @@ import me.rerere.rikkahub.service.ConversationOptions
 
 internal fun ConversationOptions.searchTools(resources: LocalResources): Set<Tool> =
     if (exposed.search == SearchMode.EXTERNAL && resources.search != null) {
-        createSearchTools(resources.search, resources.searchCommon)
+        createSearchTools(checkNotNull(resources.search), resources.searchCommon)
     } else emptySet()

@@ -47,7 +47,6 @@ me.rerere.rikkahub.service.TurnEngineTest
 me.rerere.rikkahub.service.OriginalTurnTest
 me.rerere.rikkahub.service.ConversationCheckpointPersistenceTest
 me.rerere.rikkahub.service.ConversationReferenceCleanupTest
-me.rerere.rikkahub.service.ConversationSessionManagerTest
 me.rerere.rikkahub.service.ConversationInboxTest
 me.rerere.rikkahub.service.AcpFixtureTest
 me.rerere.rikkahub.service.AcpBackendTest
@@ -58,7 +57,6 @@ me.rerere.rikkahub.service.GlobalDiagnosticsTest
 me.rerere.rikkahub.service.CrossSessionCoordinatorTest
 me.rerere.rikkahub.service.SessionCollaborationTest
 me.rerere.rikkahub.service.CollaborationServiceTest
-me.rerere.rikkahub.service.PostTurnCoordinatorTest
 me.rerere.rikkahub.service.DebugSendRequestTest
 me.rerere.rikkahub.service.DebugActionsTest
 me.rerere.rikkahub.ui.components.message.ChatUiInteractionStateTest

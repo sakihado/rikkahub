@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.web
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.service.SettingsCatalog
 import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.ai.provider.OAuthCredential
@@ -169,7 +171,7 @@ class ConversationStreamTest {
         val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
         val settings = MutableStateFlow(original)
         val select = ConversationAction.Configure(modelId = model.id)
-        val draft = original.newConversation(source.id, role.id, null).choose(original, select)
+        val draft = original.newConversation(source.id, role.id, null).choose(SettingsCatalog(original), select)
         store.persisted = draft
         val manager = manager(backgroundScope)
         val frames = mutableListOf<EventPayload>()
@@ -206,7 +208,7 @@ class ConversationStreamTest {
         assertEquals(4, frames.size)
 
         // Android accepts the owner. Only the private pin changes, not the visible model UUID.
-        session.updateConfiguration({ it.choose(settings.value, select) }, { store.persisted = it })
+        session.updateConfiguration({ it.choose(SettingsCatalog(settings.value), select) }, { store.persisted = it })
         runCurrent()
         assertEquals(listOf("node_commit", "options_changed"), frames.drop(4).map { it.event })
         checkHint(initial.commitSeq + 1, true)
@@ -232,8 +234,8 @@ class ConversationStreamTest {
         val role = Assistant(chatModelId = model.id)
         val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
         val settings = MutableStateFlow(original)
-        val chat = original.newConversation(source.id, role.id, null).choose(original, ConversationAction.Search(false, true))
-        val plan = chat.preview(original, role.id)
+        val chat = original.newConversation(source.id, role.id, null).choose(SettingsCatalog(original), ConversationAction.Search(false, true))
+        val plan = chat.preview(SettingsCatalog(original), role.id)
         assertEquals(SearchDelivery.KEEP_FUNCTIONS, plan.impact.plan.delivery)
         val bound = chat.options(original.localOptions(chat), true, ToolEnvironment())
         val running = RunningExecution(Uuid.random(), SessionActivity.Generating, search = bound.resolution.searchPlan())
@@ -250,7 +252,7 @@ class ConversationStreamTest {
         runCurrent()
         assertEquals(listOf("snapshot", "options_changed"), frames.map { it.event })
         assertEquals(OptionsChangedEvent(snapshot.incarnation, snapshot.commitSeq), frames.last().decode<OptionsChangedEvent>())
-        assertTrue(runCatching { plan.commit(settings.value, chat) }.isFailure)
+        assertTrue(runCatching { plan.commit(SettingsCatalog(settings.value), chat) }.isFailure)
         val inputs = settings.value.localOptions(chat)
         val options = chat.options(inputs, true, ToolEnvironment()).webOptions(running)
         assertTrue(options.selected.builtInSearch && options.builtInSearch)
@@ -258,6 +260,7 @@ class ConversationStreamTest {
         assertEquals(SearchDelivery.KEEP_FUNCTIONS, options.runningSearch?.delivery)
         val debug = debugReadView(JsonInstant.parseToJsonElement("""{"view":"config"}""").jsonObject,
             chat, me.rerere.rikkahub.service.InboxState(), inputs, null, running = true, execution = running,
+            meter = AppRequestMeter,
         ) { error("preview cannot read history") }
         assertEquals(JsonInstant.encodeToJsonElement(options), debug["options"])
         for (hidden in listOf("private-", "dshTools", "clientCompat", endpoint.id.toString(), running.id.toString())) {
@@ -276,7 +279,7 @@ class ConversationStreamTest {
         val role = Assistant()
         val original = Settings(chatModelId = model.id, assistants = listOf(role), providers = listOf(owner))
         val settings = MutableStateFlow(original)
-        val chat = original.newConversation(source.id, role.id, null).choose(original,
+        val chat = original.newConversation(source.id, role.id, null).choose(SettingsCatalog(original),
             ConversationAction.Configure(modelId = model.id, reasoning = ReasoningLevel.MAX))
         val current = chat.options(original.localOptions(chat), true, ToolEnvironment())
         val active = RunningExecution(Uuid.random(), SessionActivity.Generating, reasoning = current.reasoning)
@@ -299,6 +302,7 @@ class ConversationStreamTest {
         assertEquals(android.reasoning?.requested?.fields, options.nextReasoning?.requested)
         val debug = debugReadView(JsonInstant.parseToJsonElement("""{"view":"config"}""").jsonObject,
             chat, me.rerere.rikkahub.service.InboxState(), inputs, null, running = true, execution = active,
+            meter = AppRequestMeter,
         ) { error("no history read for options") }
         val body = JsonInstant.encodeToJsonElement(options)
         assertEquals(body, debug["options"])
@@ -315,7 +319,7 @@ class ConversationStreamTest {
     @Test
     fun `maintenance wire shape contains only the plan and reported counters`() = runTest {
         val options = MaintenanceOptions(focus = "not echoed")
-        val (_, plan) = source.manualPlan(Settings().localTarget(source), options, MaintenanceOrigin.USER)
+        val (_, plan) = source.manualPlan(Settings().localTarget(source), options, MaintenanceOrigin.USER, meter = AppRequestMeter)
         val json = JsonInstant.encodeToString(plan)
         assertFalse(json.contains("old history"))
         assertFalse(json.contains("not echoed"))

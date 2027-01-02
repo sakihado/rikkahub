@@ -54,7 +54,7 @@ class ConversationRepository internal constructor(
     private val messageFtsManager: MessageFtsManager?,
     private val toolOutputStore: ToolOutputStore,
     private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
-) {
+) : me.rerere.rikkahub.service.ConversationDirectory {
 
     constructor(
         conversationDAO: ConversationDAO,
@@ -82,9 +82,9 @@ class ConversationRepository internal constructor(
         private const val INITIAL_LOAD_SIZE = 40
     }
 
-    suspend fun assignmentReceipts(calls: Set<Uuid>) = runTransaction { originals.assignments(calls) }
+    override suspend fun assignmentReceipts(calls: Set<Uuid>) = runTransaction { originals.assignments(calls) }
 
-    suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>) =
+    override suspend fun reportReceipts(orders: Set<InputOrigin.Assignment>) =
         runTransaction { originals.reports(orders) }
 
     suspend fun readQueue(id: Uuid) = runTransaction { originals.queued(id.toString()) }
@@ -134,7 +134,7 @@ class ConversationRepository internal constructor(
     }
 
     // Deliberately exclude nodes, previews, custom prompts and suggestions from this picker.
-    suspend fun diagnosticCandidates(observer: Uuid): List<Conversation> = withContext(Dispatchers.Default) {
+    override suspend fun diagnosticCandidates(observer: Uuid): List<Conversation> = withContext(Dispatchers.Default) {
         conversationDAO.diagnosticCandidates(observer.toString()).map { row ->
             Conversation(
                 id = Uuid.parse(row.id), assistantId = Uuid.parse(row.assistantId), title = row.title,
@@ -152,7 +152,7 @@ class ConversationRepository internal constructor(
     suspend fun getTitlesOfAssistant(assistantId: Uuid): Set<String> =
         conversationDAO.getTitlesOfAssistant(assistantId.toString()).toSet()
 
-    fun observeDirectory(): Flow<List<ConversationSummary>> = conversationDAO.observeDirectory()
+    override fun observeDirectory(): Flow<List<ConversationSummary>> = conversationDAO.observeDirectory()
         .map { rows -> rows.map { it.toSummary() } }
 
     fun directoryPaging(
@@ -177,12 +177,12 @@ class ConversationRepository internal constructor(
         pagingSourceFactory = source,
     ).flow.map { page -> page.map { it.toSummary() } }
 
-    suspend fun setArchived(id: Uuid, archived: Boolean) {
+    override suspend fun setArchived(id: Uuid, archived: Boolean) {
         if (archived) conversationDAO.archive(id.toString(), System.currentTimeMillis())
         else conversationDAO.restore(id.toString())
     }
 
-    suspend fun isArchived(id: Uuid) = conversationDAO.isArchived(id.toString())
+    override suspend fun isArchived(id: Uuid) = conversationDAO.isArchived(id.toString())
 
     suspend fun directoryPage(
         filter: ConversationFilter,
@@ -416,14 +416,14 @@ class ConversationRepository internal constructor(
         )
     }
 
-    suspend fun updatePinStatus(conversationId: Uuid, isPinned: Boolean) {
+    override suspend fun updatePinStatus(conversationId: Uuid, isPinned: Boolean) {
         check(conversationDAO.updatePinStatus(conversationId.toString(), isPinned) == 1) {
             "Conversation disappeared before pin update"
         }
     }
 
     /** Text and activation are one edit, even when the text did not change. Do not write nodes. */
-    suspend fun updateConversationConfig(conversation: Conversation) {
+    override suspend fun updateConversationConfig(conversation: Conversation) {
         val count = conversationDAO.updateConfig(
             assistantId = conversation.assistantId.toString(),
             dataScopeId = conversation.dataScopeId?.toString(),
@@ -438,7 +438,7 @@ class ConversationRepository internal constructor(
         check(count == 1) { "Conversation disappeared before configuration update" }
     }
 
-    suspend fun updateTitle(conversationId: Uuid, title: String) {
+    override suspend fun updateTitle(conversationId: Uuid, title: String) {
         check(conversationDAO.updateTitle(conversationId.toString(), title) == 1) {
             "Conversation disappeared before title update"
         }
@@ -455,13 +455,13 @@ class ConversationRepository internal constructor(
      * 单列更新会话的文件夹归属，folderId 为 null 表示移出文件夹（未归类）。
      * 目标文件夹不存在或会话不存在时返回 false，不写入失效归属。
      */
-    suspend fun updateConversationFolderId(conversationId: Uuid, folderId: Uuid?): Boolean =
+    override suspend fun updateConversationFolderId(conversationId: Uuid, folderId: Uuid?): Boolean =
         conversationDAO.updateFolderId(
             id = conversationId.toString(),
             folderId = folderId?.toString() ?: ""
         ) > 0
 
-    suspend fun folderExists(folderId: Uuid): Boolean =
+    override suspend fun folderExists(folderId: Uuid): Boolean =
         conversationDAO.folderExists(folderId.toString())
 
     suspend fun resolveLiveFolderId(conversationId: Uuid): Uuid? =

@@ -422,7 +422,7 @@ class CollaborationServiceTest {
                     val transport = transport()
                     val usage = usageStorage(usageDao, scope)
                     drafts = ChatDraftManager(dir.resolve("drafts"), scope)
-                    service = ChatService(app, scope, AndroidGenerationHost(app, AppEventBus()), store, db.repo,
+                    service = androidChatService(app, scope, AndroidGenerationHost(app, AppEventBus()), store, db.repo,
                         ChatRequestFactory(transport::getProviderByType, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,

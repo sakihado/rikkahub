@@ -21,19 +21,6 @@ import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.MemoryWriteResult
 import java.time.Instant
 
-object MemoryToolNames {
-    const val READ = "memory_read"
-    const val WRITE = "memory_write"
-    const val STR_REPLACE = "memory_str_replace"
-    const val APPEND = "memory_append"
-    const val DELETE = "memory_delete"
-    const val LIST = "memory_list"
-
-    /** 会改动记忆库的工具 */
-    val WRITES = setOf(WRITE, STR_REPLACE, APPEND, DELETE)
-    internal val ALL = WRITES + READ + LIST
-}
-
 private const val MAX_READ_PATHS = 20
 
 private const val IF_VERSION_DESCRIPTION =

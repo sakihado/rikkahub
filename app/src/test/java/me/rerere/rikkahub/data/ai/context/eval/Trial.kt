@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context.eval
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.usageStorage
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -193,8 +194,8 @@ internal class Trial(
             }
             val compiler = PromptCompiler("Work with the supplied files in /workspace. Follow the user's authorization.",
                 null, null, TurnAttachments(local.binding.target.capabilities, render = { _, _, _, _ -> error("media") },
-                    ocr = { error("OCR") }, read = { _, _ -> error("attachments") }))
-            val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local, { current() }, tools)
+                    ocr = { error("OCR") }, read = { _, _ -> error("attachments") }, mediaRevision = AppRequestMeter.files::mediaRevision))
+            val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local, { current() }, tools, meter = AppRequestMeter)
             val maintenance = SessionContext(session.contextPort(), context, { _, _, _, _ -> error("handoff") }, "",
                 journal = journal::open, resourcePolicy = resource, onPrepared = { step, budget, _ ->
                     endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name })

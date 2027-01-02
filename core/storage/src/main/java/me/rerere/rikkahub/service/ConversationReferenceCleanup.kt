@@ -39,11 +39,6 @@ internal fun resolveManagedUploadFile(uploadsDir: File, url: String): File? {
     return file
 }
 
-data class LiveArchiveState(
-    val busy: Boolean = false,
-    val referencedArchiveIds: Set<String> = emptySet(),
-)
-
 interface ReferenceCleanupEnvironment {
     val uploadsDir: File
     val uploadsBusy: Boolean get() = false

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.service.SettingsCatalog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.ReasoningLevel
@@ -119,7 +120,7 @@ class ConversationProjectTest {
                 projectPrompt = "retained-rule {{char}}",
             ),
             messageNodes = listOf(UIMessage.user("hello").toMessageNode()),
-        ).choose(settings, Choice.Shield(HostAccess.PROBE, retainedWorkspace))
+        ).choose(SettingsCatalog(settings), Choice.Shield(HostAccess.PROBE, retainedWorkspace))
 
         val config = checkNotNull(legacy.config)
         assertEquals(config, JsonInstant.decodeFromString<ConversationConfig>(JsonInstant.encodeToString(config)))
@@ -135,7 +136,7 @@ class ConversationProjectTest {
             assertTrue(chat.workspaceHostAccess)
             assertEquals(preset.id, chat.dataScopeId)
         }
-        assertEquals(config.projectPrompt, unfiled.choose(settings, ConversationAction.Search(true, null)).config?.projectPrompt)
+        assertEquals(config.projectPrompt, unfiled.choose(SettingsCatalog(settings), ConversationAction.Search(true, null)).config?.projectPrompt)
 
         // Fork stays in the original folder by default, preserves workspace/instructions, and drops privileges.
         val fork = checkNotNull(moved.fork(moved.currentMessages.single().id, emptySet()) { it })
@@ -146,9 +147,9 @@ class ConversationProjectTest {
 
         // Supplemental instructions belong to the conversation: editable and clearable even without folder or preset.
         val presetDeleted = settings.copy(assistants = listOf(last))
-        val preview = unfiled.preview(settings, last.id)
-        val edited = unfiled.withSupplementalPrompt(presetDeleted, "updated-rule {{char}}")
-        assertTrue(runCatching { preview.commit(settings, edited) }.isFailure)
+        val preview = unfiled.preview(SettingsCatalog(settings), last.id)
+        val edited = unfiled.withSupplementalPrompt(SettingsCatalog(presetDeleted), "updated-rule {{char}}")
+        assertTrue(runCatching { preview.commit(SettingsCatalog(settings), edited) }.isFailure)
         assertEquals("updated-rule {{char}}", edited.config?.projectPrompt)
         assertEquals(retainedWorkspace, edited.config?.workspaceId)
         assertTrue(edited.workspaceHostAccess)
@@ -158,21 +159,21 @@ class ConversationProjectTest {
             LocalTurnScope(presetDeleted.localResources(edited), edited).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
 
-        val withCustom = edited.withCustomPrompt(presetDeleted, "custom-prompt")
+        val withCustom = edited.withCustomPrompt(SettingsCatalog(presetDeleted), "custom-prompt")
         assertEquals("updated-rule {{char}}", withCustom.config?.projectPrompt)
         assertEquals(
             "custom-prompt\n\nupdated-rule Preset",
             LocalTurnScope(presetDeleted.localResources(withCustom), withCustom).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
 
-        val cleared = withCustom.withSupplementalPrompt(presetDeleted, null)
+        val cleared = withCustom.withSupplementalPrompt(SettingsCatalog(presetDeleted), null)
         assertNull(cleared.config?.projectPrompt)
         assertEquals("custom-prompt", cleared.activeCustomSystemPrompt)
         assertEquals(
             "custom-prompt",
             LocalTurnScope(presetDeleted.localResources(cleared), cleared).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
-        assertNull(withCustom.withSupplementalPrompt(presetDeleted, "   ").config?.projectPrompt)
+        assertNull(withCustom.withSupplementalPrompt(SettingsCatalog(presetDeleted), "   ").config?.projectPrompt)
         assertEquals("base", checkNotNull(cleared.config?.role).systemPromptSource(null, cleared.config?.projectPrompt))
     }
 

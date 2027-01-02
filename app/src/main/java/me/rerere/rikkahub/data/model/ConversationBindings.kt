@@ -1,14 +1,13 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.rikkahub.data.ai.ModelChoice
-import me.rerere.rikkahub.data.ai.modelChoice
+import me.rerere.rikkahub.service.SettingsCatalog
+import me.rerere.rikkahub.service.selectedModel
 import kotlinx.serialization.json.JsonPrimitive
-import me.rerere.ai.provider.SearchDefault
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import kotlin.uuid.Uuid
 
@@ -29,47 +28,13 @@ internal fun Assistant.conversationRole(): ConversationRole {
     )
 }
 
-internal fun ConversationConfig.withoutPrivileges() = copy(workspaceHostAccess = false, androidShell = false, acp = null)
-
-internal fun ConversationConfig.applyDefaults(preset: Assistant, settings: Settings, switch: Boolean, search: SearchDefault) = copy(
-    defaults = preset.defaults().let {
-        it.copy(
-            quickMessages = if (switch) it.quickMessages else defaults?.quickMessages.orEmpty(),
-            delegateProviderId = settings.findModelById(it.delegateModel)?.providerOverwrite?.id,
-        )
-    },
-    role = if (switch) preset.conversationRole() else role,
-    bindingProblem = if (switch) null else bindingProblem,
-    mcpServers = preset.mcpServers,
-    enabledSkills = preset.enabledSkills,
-    overrides = if (switch) overrides else Overrides(
-        systemPrompt = overrides.systemPrompt, model = overrides.model, providerId = overrides.providerId,
-        reasoning = overrides.reasoning, quickMessages = overrides.quickMessages,
-    ),
-).withSearchDefault(search)
-
-internal fun ConversationConfig.withSearchDefault(search: SearchDefault): ConversationConfig {
-    val presetWeb = defaults?.web ?: enableWebSearch
-    return copy(
-        defaults = defaults?.copy(web = presetWeb),
-        enableWebSearch = if (search == SearchDefault.PRESET) presetWeb else search == SearchDefault.EXTERNAL,
-        builtInSearch = search == SearchDefault.BUILT_IN,
-    )
+internal fun Assistant.projectPreset(settings: Settings): ConversationPreset {
+    val values = defaults()
+    return ConversationPreset(id, name, conversationRole(), values.copy(
+        delegateProviderId = settings.findModelById(values.delegateModel)?.providerOverwrite?.id,
+    ), mcpServers, enabledSkills, modeInjectionIds, lorebookIds, presetMessages, reasoningLevel, workspaceId)
 }
 
-internal fun Conversation.rebind(settings: Settings, preset: Assistant): Conversation {
-    val base = bindConfig(settings)
-    val config = checkNotNull(base.config)
-    return base.copy(
-        assistantId = preset.id,
-        dataScopeId = base.dataScopeId.takeIf { preset.id == assistantId },
-        modeInjectionIds = preset.modeInjectionIds,
-        lorebookIds = preset.lorebookIds,
-        config = config.applyDefaults(preset, settings, switch = true, search = settings.modelSearch(config)).withoutPrivileges(),
-    )
-}
-
-/** Display compatibility only. No execution consumer reads this projection. */
 fun Assistant.withConversation(conversation: Conversation): Assistant {
     val config = conversation.config ?: return this
     return copy(
@@ -106,47 +71,17 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
     return selectedModel(config)
 }
 
-internal fun Settings.selectedModel(config: ConversationConfig): Model? {
-    val selected = findModelById(config.modelId) ?: return null
-    val actual = selected.findProvider(providers)?.id ?: return null
-    if (config.modelChoice?.accepts(selected, actual) != true) return null
-    return selected
-}
-
-internal fun Settings.modelSearch(id: Uuid?) = findModelById(id)?.searchDefault ?: SearchDefault.PRESET
-
-internal fun Settings.modelSearch(config: ConversationConfig) = selectedModel(config)?.searchDefault ?: SearchDefault.PRESET
+internal fun Settings.selectedModel(config: ConversationConfig) = SettingsCatalog(this).selectedModel(config)
 
 /** Shared by draft creation and the home card. A broken remembered route is not an absent preference. */
 internal fun Settings.newChatChoice(presetId: Uuid): ModelChoice =
     firstChatModels[presetId]?.let { ModelChoice(it.modelId, it.providerId) } ?: ModelChoice(chatModelId)
 
-internal fun Conversation.bindNew(settings: Settings, preset: Assistant, explicitModelId: Uuid?): Conversation {
-    val choice = settings.newChatChoice(preset.id)
-    val config = settings.initialConfig(preset, choice.modelId, explicitModelId, choice.providerId).copy(pendingFirstSend = true)
-    return copy(config = config, modeInjectionIds = preset.modeInjectionIds, lorebookIds = preset.lorebookIds)
-}
-
-private fun Settings.initialConfig(
-    preset: Assistant,
-    model: Uuid,
-    explicitModel: Uuid? = null,
-    provider: Uuid? = null,
-): ConversationConfig {
-    val config = ConversationConfig(
-        defaultSearchService = searchServices.getOrNull(searchServiceSelected)?.id,
-        chatModelId = model, reasoningLevel = preset.reasoningLevel, workspaceId = preset.workspaceId,
-        overrides = Overrides(model = explicitModel, providerId = findModelById(explicitModel)?.providerOverwrite?.id),
-        initialProviderId = provider ?: findModelById(model)?.providerOverwrite?.id,
-    )
-    return config.applyDefaults(preset, this, switch = true, search = modelSearch(config))
-}
-
 /** One adapter for startup, ordinary loads and fork. No decisions based on the current preset. */
 internal fun Settings.legacyPreset(id: Uuid): LegacyPreset? {
     val preset = assistants.singleOrNull { it.id == id } ?: return null
     return LegacyPreset(
-        initial = initialConfig(preset, preset.chatModelId ?: chatModelId),
+        initial = SettingsCatalog(this).initialConfig(preset.projectPreset(this), preset.chatModelId ?: chatModelId),
         defaults = preset.defaults(),
         allowSystemPrompt = preset.allowConversationSystemPrompt,
         modeInjectionIds = preset.modeInjectionIds,

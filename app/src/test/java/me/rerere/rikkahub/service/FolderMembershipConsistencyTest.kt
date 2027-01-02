@@ -631,9 +631,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,
@@ -706,9 +706,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,
@@ -794,9 +794,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,
@@ -860,9 +860,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,
@@ -940,9 +940,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,
@@ -1009,9 +1009,9 @@ class FolderMembershipConsistencyTest {
                 onGenerationFinished = { _, _ -> },
             )
             val controller = ConversationMetadataController(
-                settingsStore = settings,
-                conversationRepo = harness.conversationRepo,
-                projectRepository = harness.projectRepo,
+                catalog = SettingsSource(settings),
+                conversationStore = harness.conversationRepo,
+                deleteFolderRow = { harness.projectRepo.delete(it) },
                 requestHost = { error("Unexpected host access") },
                 revoke = { _, _ -> },
                 sessionManager = sessionManager,

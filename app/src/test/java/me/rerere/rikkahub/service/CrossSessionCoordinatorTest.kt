@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.changeCandidate
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.localTarget
@@ -242,7 +243,7 @@ class CrossSessionCoordinatorTest {
             }) }
         val source = session.committed.value
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF, includeAttachments = true)
-        val (approved, display) = source.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG)
+        val (approved, display) = source.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG, meter = AppRequestMeter)
         display.requireApproval(options, display.version, false)
         assertTrue(display.requiresModel)
         assertEquals(1, display.attachments)
@@ -250,7 +251,7 @@ class CrossSessionCoordinatorTest {
         var calls = 0
         suspend fun execute(plan: MaintenancePlan = approved) =
             runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
-                approved = plan) { projection, _, _, _ ->
+                approved = plan, meter = AppRequestMeter) { projection, _, _, _ ->
                 calls++
                 assertFalse(projection.messages.any { image in it.parts })
                 assertEquals(source.copy(contextState = reserved), session.committed.value)
@@ -268,7 +269,7 @@ class CrossSessionCoordinatorTest {
         assertFalse(session.committed.value.currentMessages.first().parts.last().isOmitted())
         session.update { source }
         val changedDuringSummary = runCatching {
-            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, approved = approved) { _, _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, approved = approved, meter = AppRequestMeter) { _, _, _, _ ->
                 session.update { it.copy(config = ConversationConfig(chatModelId = Uuid.random())) }
                 "obsolete handoff"
             }
@@ -280,14 +281,14 @@ class CrossSessionCoordinatorTest {
         // Omitting the image must not subsidize a handoff that saves nothing on its own.
         val noGain = runCatching {
             runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics,
-                approved = approved) { _, _, _, _ -> notes }
+                approved = approved, meter = AppRequestMeter) { _, _, _, _ -> notes }
         }.exceptionOrNull()
         assertEquals("INSUFFICIENT_GAIN", (noGain as ContextStateException).errorCode)
         assertEquals(reserved, session.committed.value.contextState)
         assertFalse(ContextHistory(session.committed.value).branch.first().parts.last().isOmitted())
         val stale = runCatching { execute() }.exceptionOrNull()
         assertEquals("STALE_MAINTENANCE", (stale as ContextStateException).errorCode)
-        val (retry, preview) = session.committed.value.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG)
+        val (retry, preview) = session.committed.value.manualPlan(harness.settingsFlow.value.localTarget(source), options, MaintenanceOrigin.DEBUG, meter = AppRequestMeter)
         preview.requireApproval(options, preview.version, false)
         execute(retry)
         assertEquals(1, calls)
@@ -312,7 +313,7 @@ class CrossSessionCoordinatorTest {
         val latest = session.committed.value
         var calls = 0
         val error = runCatching {
-            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, version = approved) { _, _, _, _ ->
+            runTrackedCompaction(session, LocalExecutionTarget(model, harness.provider, false), 0, "", harness.diagnostics, version = approved, meter = AppRequestMeter) { _, _, _, _ ->
                 calls++
                 "unexpected"
             }
@@ -370,6 +371,7 @@ class CrossSessionCoordinatorTest {
                 diagnostics = harness.diagnostics,
                 debugRequestId = proposal.requestId,
                 onRefresh = harness.coordinator::refreshDiagnostics,
+                meter = AppRequestMeter,
             ) { _, _, trace, _ ->
                 observedStages += harness.diagnostics.request(proposal.requestId)?.stage
                 trace("handoff_input", 240)
@@ -438,6 +440,7 @@ class CrossSessionCoordinatorTest {
                     instructions = "",
                     diagnostics = harness.diagnostics,
                     debugRequestId = failProposal.requestId,
+                    meter = AppRequestMeter,
                 ) { _, _, _, _ -> error("unreachable") }
             }.isFailure
         )
@@ -826,6 +829,7 @@ class CrossSessionCoordinatorTest {
             monotonicClock = { 100L },
             watchLeases = false,
             host = object : CrossSessionHost {
+                override val requestMeter = me.rerere.rikkahub.data.ai.AppRequestMeter
                 override val resourceChanges = settingsFlow.map { Unit }
                 override fun resources(chat: Conversation) = settingsFlow.value.localResources(chat)
                 override fun picker(chat: Conversation) = settingsFlow.value.localOptions(chat)

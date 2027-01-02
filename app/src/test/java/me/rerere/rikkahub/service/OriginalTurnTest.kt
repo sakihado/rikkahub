@@ -1262,7 +1262,7 @@ class OriginalTurnTest {
         assertTrue(turn() is TurnOutcome.AwaitingApproval)
         val waiting = target
         suspend fun receive(value: String?, previous: PendingSupplement? = null) = ConversationTurnCoordinator.supplement(
-            sessions, { check(Thread.holdsLock(live)); settings }, ConversationAction.Supplement(waiting, value?.let(::text), previous),
+            sessions, { check(Thread.holdsLock(live)); SettingsCatalog(settings) }, ConversationAction.Supplement(waiting, value?.let(::text), previous),
         )
         val kept = checkNotNull(receive("for A"))
         val writing = CompletableDeferred<Unit>()
@@ -1435,13 +1435,13 @@ class OriginalTurnTest {
         val routes = mutableListOf<Uuid>()
         lateinit var first: SupplementTarget
         suspend fun supplement(value: String) = ConversationTurnCoordinator.supplement(
-            sessions, { settings }, ConversationAction.Supplement(first, text(value)),
+            sessions, { SettingsCatalog(settings) }, ConversationAction.Supplement(first, text(value)),
         )
         send = { n -> when (n) {
             1 -> {
                 first = target
                 live.inbox.enqueue(text("ordinary for next"))
-                live.update { it.choose(settings, ConversationAction.Configure(second.id)) }
+                live.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(second.id)) }
                 assertNotNull(supplement("only for A"))
                 listOf(writeCall)
             }
@@ -1587,7 +1587,7 @@ class OriginalTurnTest {
             val local = LocalTurnScope(settings.localResources(source), source)
             val compiler = PromptCompiler(prompt, null, null, TurnAttachments(local.binding.target.capabilities,
                 render = { _, _, _, _ -> error("unexpected render") }, ocr = { error("unexpected OCR") },
-                read = { _, input -> input.readText() }))
+                read = { _, input -> input.readText() }, mediaRevision = AppRequestMeter.files::mediaRevision))
             val executors = if (!notes) tools else {
                 fun current() = ContextHistory(chat, local.binding.access) to live.replyMessageId.value
                 val note = local.toolBinding(SESSION_STATE)
@@ -1600,7 +1600,7 @@ class OriginalTurnTest {
                     local.compaction.definition(compact, ::current).boundTo(compact) { true }
             }
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
-                { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
+                { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors, meter = AppRequestMeter)
             val maintenance = SessionContext(live.contextPort(), context, summarize, "summary",
                 journal = journal?.let { it::open }, onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
@@ -1646,7 +1646,7 @@ class OriginalTurnTest {
         val other = settings.copy(providers = listOf(b.copy(models = listOf(model))))
         val inputs = other.compressionInputs(chat)
         val options = MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS, moveCompleted = true)
-        val (plan, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.USER, access = inputs.resources.access)
+        val (plan, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.USER, access = inputs.resources.access, meter = AppRequestMeter)
         preview.requireApproval(options, preview.version, false)
         assertTrue(plan.targets.isNotEmpty())
         val next = ContextManager(null) { _, _ -> error("no model") }.applyManual(plan, System.nanoTime())
@@ -1688,7 +1688,7 @@ class OriginalTurnTest {
         val (source, prompt) = h.summarySource(preview)
         assertEquals(1, source.size)
         assertTrue("original conclusion" in source.single().toText())
-        val turn = settings.compressionInputs(chat).compressionContext(chat) {
+        val turn = settings.compressionInputs(chat).compressionContext(chat, meter = AppRequestMeter) {
             settings.liveTurn(chat, checkNotNull(chat.config), compression = true)
         }
         stream = {
@@ -1733,7 +1733,7 @@ class OriginalTurnTest {
         preparedTurn(settings)
         val target = checkNotNull(settings.localResources(chat).target)
         suspend fun preview() = chat.manualPlan(target, MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS),
-            MaintenanceOrigin.USER, samples = live.mainInputs).second
+            MaintenanceOrigin.USER, samples = live.mainInputs, meter = AppRequestMeter).second
         assertEquals("protected_floor", preview().lastDeferred)
         assertTrue(chat.contextState.records.isEmpty())
         live.update { it.copy(contextState = it.contextState.copy(policy = policy.copy(triggerTokens = 150_000))) }
@@ -1755,11 +1755,11 @@ class OriginalTurnTest {
             val target = settings.localResources(chat).target
             val options = MaintenanceOptions(MaintenanceIntent.CLEAN_TOOLS, moveCompleted = true)
             val original = chat.contextState
-            val (_, preview) = chat.manualPlan(target, options, MaintenanceOrigin.DEBUG, journal = journal, samples = live.mainInputs)
+            val (_, preview) = chat.manualPlan(target, options, MaintenanceOrigin.DEBUG, journal = journal, samples = live.mainInputs, meter = AppRequestMeter)
             assertTrue(preview.readBack && preview.canApply)
             assertEquals(2, preview.feedback!!.samples)
             assertEquals(original, chat.contextState)
-            val (plan, approved) = chat.manualPlan(target, options, MaintenanceOrigin.USER, journal = journal, execute = true)
+            val (plan, approved) = chat.manualPlan(target, options, MaintenanceOrigin.USER, journal = journal, execute = true, meter = AppRequestMeter)
             approved.requireApproval(options, preview.version, false)
             live.applyLocalMaintenance(plan, System.nanoTime(), me.rerere.rikkahub.data.ai.AppRequestMeter) {}
             testScheduler.runCurrent()
@@ -1805,7 +1805,7 @@ class OriginalTurnTest {
         val options = MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL,
             goal = MaintenanceGoal.MAX, compactReads = true)
         val (plan, preview) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.USER,
-            access = inputs.resources.access)
+            access = inputs.resources.access, meter = AppRequestMeter)
         assertEquals(3, preview.indexedCalls)
         assertFalse(preview.requiresModel)
         preview.requireApproval(options, preview.version, false)
@@ -4005,7 +4005,7 @@ class OriginalTurnTest {
         val source = chat
         val inputs = settings.compressionInputs(source)
         var current = settings
-        val turn = inputs.compressionContext(source) {
+        val turn = inputs.compressionContext(source, meter = AppRequestMeter) {
             current.liveTurn(chat, checkNotNull(source.config), compression = true)
         }
         fun revokeTarget() { current = settings.copy(providers = emptyList()) }
@@ -4111,7 +4111,7 @@ class OriginalTurnTest {
             suspend fun manual(intent: MaintenanceIntent?, result: () -> String) {
                 val approved = intent?.let {
                     val options = MaintenanceOptions(intent = it, keepTurns = 1)
-                    val (plan, shown) = chat.manualPlan(target, options, MaintenanceOrigin.USER)
+                    val (plan, shown) = chat.manualPlan(target, options, MaintenanceOrigin.USER, meter = AppRequestMeter)
                     assertTrue(shown.requiresModel)
                     if (it != MaintenanceIntent.HANDOFF) {
                         val unpaid = runCatching { shown.requireApproval(options, shown.version, false) }
@@ -4120,7 +4120,7 @@ class OriginalTurnTest {
                     shown.requireApproval(options, shown.version, true)
                     plan
                 }
-                runTrackedCompaction(live, target, 1, "", diagnostics, approved = approved) { projection, _, _, _ ->
+                runTrackedCompaction(live, target, 1, "", diagnostics, approved = approved, meter = AppRequestMeter) { projection, _, _, _ ->
                     calls++
                     assertEquals(listOf("old", "证".repeat(24000)), projection.render().map { it.toText() })
                     result()

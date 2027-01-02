@@ -90,7 +90,7 @@ internal fun ContextLabel(message: UIMessage) {
 internal fun toolContextAction(id: Uuid?, index: Int): (() -> Unit)? {
     val controls = LocalContextControls.current ?: return null
     if (id == null || index < 0) return null
-    val part = controls.history.cards[id]?.locate(index)?.let { (original, slot) ->
+    val part = controls.history.locateCard(id, index)?.let { (original, slot) ->
         controls.history.byId[original]?.parts?.getOrNull(slot)
     } ?: controls.history.byId[id]?.parts?.getOrNull(index)
     if (part is UIMessagePart.Tool && part.toolName == SESSION_STATE) return { controls.open(ContextPage.Work) }

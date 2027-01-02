@@ -79,7 +79,7 @@ val appModule = module {
     }
 
     single {
-        ChatDiagnostics(scope = get<CoroutineScope>()) {
+        ChatDiagnostics(scope = get<CoroutineScope>(), elapsedMillis = android.os.SystemClock::elapsedRealtime) {
             File(get<android.content.Context>().noBackupFilesDir, "diagnostics")
         }
     }
@@ -196,7 +196,7 @@ val appModule = module {
 
     single { me.rerere.rikkahub.data.files.AttachmentCopies() }
     single {
-        ChatService(
+        me.rerere.rikkahub.service.androidChatService(
             host = me.rerere.rikkahub.service.AndroidGenerationHost(get(), get()),
             copies = get(),
             favorites = get(),
@@ -228,7 +228,7 @@ val appModule = module {
         )
     }
     single<ConversationFacade> { get<ChatService>() }
-    single { get<ChatService>().nodeFavorites }
+    single { me.rerere.rikkahub.service.ConversationFavorites(get<ChatService>().favoriteChanges, get()) }
     single<me.rerere.rikkahub.service.ChatControls> { get<ChatService>() }
 
     single {

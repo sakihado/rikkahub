@@ -31,7 +31,7 @@ import okhttp3.Response
 object KimiSearchService : SearchService<SearchServiceOptions.KimiOptions> {
     override val name: String = "Kimi"
 
-    const val DEFAULT_BASE_URL = "https://api.moonshot.cn/v1"
+    const val DEFAULT_BASE_URL = DEFAULT_KIMI_ENDPOINT
     const val GLOBAL_BASE_URL = "https://api.moonshot.ai/v1"
 
     private const val MAX_LIMIT = 20

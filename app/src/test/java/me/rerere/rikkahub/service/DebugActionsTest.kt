@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.model.*
 import me.rerere.ai.provider.executionSource
 import me.rerere.rikkahub.data.ai.localOptions
@@ -65,9 +66,9 @@ class DebugActionsTest {
     private val chat = Conversation(assistantId = assistant.id, messageNodes = listOf(node), config = ConversationConfig(chatModelId = model.id))
 
     private fun args(fields: String) = JsonInstant.parseToJsonElement("""{"target":"d1",$fields}""").jsonObject
-    private fun action(fields: String) = parseDebugCommand(args(fields), chat) { settings.selectableModel(it).displayName }.action
+    private fun action(fields: String) = parseDebugCommand(args(fields), chat) { SettingsCatalog(settings).selectableModel(it).displayName }.action
     private suspend fun read(fields: String, value: Conversation = chat): JsonObject =
-        debugReadView(args(fields), value.bindConfig(settings), InboxState(), settings.localOptions(value.bindConfig(settings)), null) { error("unexpected archive access") }
+        debugReadView(args(fields), value.bindConfig(settings), InboxState(), settings.localOptions(value.bindConfig(settings)), null, meter = AppRequestMeter) { error("unexpected archive access") }
 
     private fun deleteAction() = action(""""action":"delete","messageId":"${message.id}"""")
 
@@ -170,7 +171,7 @@ class DebugActionsTest {
             .copy(baseUrl = "https://different.invalid")))
         assertFalse(command.blocked(waiting, false, rerouted.selectedSource(waiting)))
         assertTrue(command.blocked(waiting, true, rerouted.selectedSource(waiting)))
-        suspend fun row(source: Conversation) = debugReadView(args("\"view\":\"messages\""), source.bindConfig(rerouted), InboxState(), rerouted.localOptions(source.bindConfig(rerouted)), null) {
+        suspend fun row(source: Conversation) = debugReadView(args("\"view\":\"messages\""), source.bindConfig(rerouted), InboxState(), rerouted.localOptions(source.bindConfig(rerouted)), null, meter = AppRequestMeter) {
             error("no tool result requested")
         }.getValue("messages").jsonArray.first().jsonObject
         val exposed = row(waiting)
@@ -202,17 +203,17 @@ class DebugActionsTest {
         val preview = JsonInstant.decodeFromString<MaintenancePreview>(result.toString())
         val web = kotlinx.serialization.json.Json.decodeFromString<me.rerere.rikkahub.web.dto.MaintainRequest>(
             """{$fields,"version":"${preview.version}","confirmModel":true}""")
-        val android = source.manualPlan(target, options, MaintenanceOrigin.USER, access = access).second
+        val android = source.manualPlan(target, options, MaintenanceOrigin.USER, access = access, meter = AppRequestMeter).second
         assertEquals(android, preview)
         assertTrue(preview.requiresModel)
-        assertFalse(source.manualPlan(null, options, MaintenanceOrigin.USER, access = access).second.readBack)
+        assertFalse(source.manualPlan(null, options, MaintenanceOrigin.USER, access = access, meter = AppRequestMeter).second.readBack)
         assertFalse("private focus" in result.toString() || "early condition" in result.toString())
         android.requireApproval(web.options, web.version, web.confirmModel)
         val paid = action(""""action":"maintain",$fields,"version":"${web.version}","confirmModel":true""")
         assertTrue(paid.requiresModel)
         for (change in listOf(options.copy(includeRecent = false), options.copy(includeAttachments = true),
             options.copy(protect = listOf(answer.id)))) {
-            val rebuilt = source.manualPlan(target, change, MaintenanceOrigin.DEBUG, access = access).second
+            val rebuilt = source.manualPlan(target, change, MaintenanceOrigin.DEBUG, access = access, meter = AppRequestMeter).second
             assertTrue(runCatching { rebuilt.requireApproval(change, web.version, true) }.isFailure)
         }
         for (invalid in listOf("""{"intent":"SMART","moveCompleted":true}""",
@@ -235,7 +236,7 @@ class DebugActionsTest {
         val view = read(""""view":"maintenance","limit":1,$fields""", source)
         val preview = JsonInstant.decodeFromString<MaintenancePreview>(view.toString())
         val manual = source.manualPlan(settings.localTarget(source), options, MaintenanceOrigin.USER,
-            access = settings.localOptions(source).resources.access).second
+            access = settings.localOptions(source).resources.access, meter = AppRequestMeter).second
         assertEquals(manual.copy(rows = manual.rows.take(1), nextOffset = 1), preview)
         assertTrue(preview.requiresModel)
         assertFalse(manual.rows.any { it.messageId == hidden.id })
@@ -243,7 +244,7 @@ class DebugActionsTest {
             assertFalse(view.toString().contains(it))
         }
         val apply = """"action":"maintain","version":"${preview.version}",$fields"""
-        val action = parseDebugCommand(args(apply), source) { settings.selectableModel(it).displayName }.action as ConversationAction.Maintain
+        val action = parseDebugCommand(args(apply), source) { SettingsCatalog(settings).selectableModel(it).displayName }.action as ConversationAction.Maintain
         assertTrue(action.requiresModel)
         assertTrue(action.blocked(source, true, null))
         preview.requireApproval(action.options, action.version, action.confirmModel)
@@ -648,7 +649,7 @@ class DebugActionsTest {
         suspend fun inspect(active: Boolean) = debugReadView(args("\"view\":\"messages\""), current, InboxState(),
             sample.settings.localOptions(current), null, information = me.rerere.rikkahub.data.ai.context.InformationPolicy {
                 if (active) me.rerere.rikkahub.data.ai.context.MaterialUse.ACTIVE else me.rerere.rikkahub.data.ai.context.MaterialUse.ORDINARY
-            }) { error("must not read archives") }
+            }, meter = AppRequestMeter) { error("must not read archives") }
         val off = inspect(false)
         val on = inspect(true)
         assertEquals("0", off.getValue("automaticActiveParts").toString())

@@ -88,6 +88,7 @@ class PromptCompilerTest {
         },
         ocr = { ocr++; raw },
         read = { _, file -> reads++; file.readText() },
+        mediaRevision = AppRequestMeter.files::mediaRevision,
     ))
     private fun document(name: String) = UIMessagePart.Document(root.newFile(name).apply { writeText(raw) }.toURI().toString(), name)
 
@@ -251,7 +252,7 @@ class PromptCompilerTest {
         val file = root.newFile("data.txt").apply { writeText("one") }
         val doc = UIMessagePart.Document(file.toURI().toString(), file.name)
         val source = UIMessage.user("").copy(parts = listOf(doc))
-        val reader = TurnAttachments(ProviderCapabilities.resolve(null, model), { _, _, _, _ -> null }, { error("no OCR") }) { _, f ->
+        val reader = TurnAttachments(ProviderCapabilities.resolve(null, model), { _, _, _, _ -> null }, { error("no OCR") }, mediaRevision = AppRequestMeter.files::mediaRevision) { _, f ->
             when (++reads) {
                 1 -> throw IOException("bad file")
                 2 -> throw CancellationException("cancelled")
@@ -285,7 +286,7 @@ class PromptCompilerTest {
         fun newTurn() = TurnAttachments(caps, { _, _, _, _ -> error("no book") }, {
             if (++ocr == 1) throw IOException("read failed")
             raw
-        }, read = { _, _ -> error("no text extraction") })
+        }, read = { _, _ -> error("no text extraction") }, mediaRevision = AppRequestMeter.files::mediaRevision)
         val turn = newTurn()
         suspend fun project(reader: TurnAttachments) = reader.project(listOf(original)).history.single()
         assertTrue(project(turn).toText().contains("OCR failed"))
@@ -309,7 +310,7 @@ class PromptCompilerTest {
         val reader = TurnAttachments(ProviderCapabilities.resolve(setting, model), { _, _, _, _ -> error("book") }, {
             if (++ocr == 1) throw IOException("no result")
             raw
-        })
+        }, mediaRevision = AppRequestMeter.files::mediaRevision)
         val source = PromptCompiler("", null, null, reader)
         val project = source.preparation(setting, params, null, AppRequestMeter)
         val first = project(input(image))
@@ -452,6 +453,7 @@ class PromptCompilerTest {
         val newMemory = PromptCompiler("resolved", "new memory", null, TurnAttachments(
             ProviderCapabilities.resolve(setting, model), { _, _, _, _ -> null }, { error("no OCR") },
             read = { _, file -> file.readText() },
+            mediaRevision = AppRequestMeter.files::mediaRevision,
         ))
         assertEquals(null, compare(newMemory.compile(appended, params, null)).reportedBase)
         java.io.File(java.net.URI(doc.url)).appendText("updated")

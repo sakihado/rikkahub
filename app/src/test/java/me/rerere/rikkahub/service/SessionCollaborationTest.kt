@@ -268,10 +268,21 @@ class SessionCollaborationTest {
     private suspend fun allow(limit: Int = 2, wakes: Int = limit) = collaboration.confirm(collaboration.prepare(a.id,
         mapOf("B" to b.id, "C" to c.id), "verify; stop after tests", limit, wakes))
 
+    private suspend fun approve(session: ConversationSession, id: String, resume: suspend (ReplyClaim) -> Unit): Boolean {
+        var handled = false
+        session.decide(Opening.APPROVAL, { block -> scope.launch(start = CoroutineStart.LAZY) { block() } }) {
+            handled = engine.resolveToolApproval(session, id, ToolApprovalState.Approved) { resume(it) }
+        }.join()
+        return handled
+    }
+
     private suspend fun send(): TurnOutcome {
         val existing = listOfNotNull(b.getJob(), c.getJob())
-        val result = scope.async(start = CoroutineStart.LAZY) { run(a) }
-        a.setJob(result)
+        val result = CompletableDeferred<TurnOutcome>()
+        val job = checkNotNull(a.start(Opening.INBOX) {
+            scope.launch(start = CoroutineStart.LAZY) { result.complete(run(a)) }
+        })
+        job.join()
         val outcome = result.await()
         listOfNotNull(b.getJob(), c.getJob()).filterNot { it in existing }.forEach { it.join() }
         return outcome
@@ -280,29 +291,24 @@ class SessionCollaborationTest {
     private suspend fun run(
         session: ConversationSession, claim: ReplyClaim? = null, confirmed: Conversation? = null,
         guard: PendingTurnStart? = null, regenerate: Uuid? = null,
-    ) = engine.runTurn(session, Uuid.random().toString(), claim = claim, confirmed = confirmed, regenerateNodeId = regenerate) { chat ->
-        val access = chat.turnAccess(regenerate = regenerate, claim = claim,
-            grantAtStart = collaboration.directorGrant(session.id))
-        val factory = factory(session)
-        val turn = factory.createContext(settings.chatInputs(chat), chat,
-            live = { settings.liveTurn(session.chat, checkNotNull(chat.config)) }, replyId = { session.replyMessageId.value },
-            allowDelegation = access.canDirect, pendingStart = guard)
-        val tools = collaboration.executors(session, access, turn).tools
-        val maintenance = SessionContext(session.contextPort(), turn, { bound, messages, prompt, trace ->
-            factory.generateCompressionSummary(bound, messages, prompt, trace)
-        }, "compressing")
-        PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-            factory.createAgent(turn, history, session.processingStatus, prepareContext = maintenance::prepare,
-                executorTools = tools, takePendingParts = session.inbox::takeNotices, validateBudget = maintenance::validateBudget)
-        }, resumeTarget = turn.resumeTarget(tools), onDurableStep = maintenance::onDurableStep,
-            onCompleted = { onComplete(session.id) })
+    ): TurnOutcome {
+        val token = Uuid.random().toString()
+        val grant = collaboration.directorGrant(session.id)
+        return engine.runTurn(session, token, claim = claim, confirmed = confirmed, regenerateNodeId = regenerate) { chat ->
+            prepareClientTurn(
+                session, chat, token, factory(session), collaboration, ChatDiagnostics(scope) { error("not tracked") },
+                snapshot = { SettingsCatalog(settings) }, text = { it.name },
+                claim = claim, regenerateNodeId = regenerate, pendingStart = guard, grantAtStart = grant,
+                completed = { id, _, _, _ -> onComplete(id) }, executionContext = EmptyCoroutineContext,
+            )
+        }
     }
 
     @Test fun `worker cannot borrow the approved next model during tool discovery`() = fixture {
-        a.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+        a.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
         allow()
-        a.update { it.choose(settings, ConversationAction.Configure(model.id)) }
-        duringDiscovery = { if (it == a.id) a.update { chat -> chat.choose(settings, ConversationAction.Configure(other.id)) } }
+        a.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(model.id)) }
+        duringDiscovery = { if (it == a.id) a.update { chat -> chat.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) } }
         assertEquals(TurnOutcome.Completed, send())
         assertEquals(model.id, a.chat.answer.originals.filterIsInstance<ExecutionStart>().single().source.modelId)
         assertTrue("\"worker\"" in requests.getValue(a.id).first())
@@ -314,7 +320,7 @@ class SessionCollaborationTest {
     @Test fun `authorized worker retains its route through next model and search edits`() = fixture {
         allow()
         duringDiscovery = { if (it == a.id) a.update { chat ->
-            chat.choose(settings, ConversationAction.Configure(other.id, web = true))
+            chat.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id, web = true))
         } }
         assertEquals(TurnOutcome.Completed, send())
         assertEquals(other.id, a.chat.config!!.modelId)
@@ -328,7 +334,7 @@ class SessionCollaborationTest {
         beforeResponse = { id ->
             if (id == a.id) {
                 beforeResponse = {}
-                a.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+                a.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
             }
         }
         assertEquals(TurnOutcome.Completed, send())
@@ -341,7 +347,7 @@ class SessionCollaborationTest {
         val independent = ProviderSetting.OpenAI(apiKey = "test-b", models = listOf(other))
         val source = provider.copy(models = listOf(model, ocr))
         settings = settings.copy(providers = listOf(source, independent))
-        b.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+        b.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
         allow()
         afterFence = { saved ->
             if (saved.id == a.id && saved.replyNode?.selectedCandidate?.calls?.values?.any { it.unknown } == true) {
@@ -503,13 +509,13 @@ class SessionCollaborationTest {
         assertTrue("private context" !in requests.getValue(b.id).single())
         assertNull(requests[c.id])
         val (first, second) = b.chat.pendingToolCalls
-        assertTrue(engine.resolveToolApproval(b, first.approvalId, ToolApprovalState.Approved) { error("too early") })
+        assertTrue(approve(b, first.approvalId) { error("too early") })
         assertEquals(0, effects)
         assertEquals(1, requests.getValue(b.id).size)
-        assertTrue(engine.resolveToolApproval(b, second.approvalId, ToolApprovalState.Approved) {
+        assertTrue(approve(b, second.approvalId) {
             assertEquals(TurnOutcome.Completed, run(b, it))
         })
-        assertFalse(engine.resolveToolApproval(b, second.approvalId, ToolApprovalState.Approved) { error("twice") })
+        assertFalse(approve(b, second.approvalId) { error("twice") })
         assertEquals(2, effects)
         assertEquals(2, requests.getValue(b.id).size)
         assertTrue(menus.getValue(b.id).all { it == listOf("write") })
@@ -626,10 +632,10 @@ class SessionCollaborationTest {
         assertTrue(runCatching { collaboration.prepare(a.id, mapOf("X" to missing), "test", 1) }.isFailure)
         assertNull(db.repo.getConversationById(missing))
         val proposal = collaboration.prepare(a.id, mapOf("B" to b.id), "test", 1)
-        b.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+        b.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
         assertTrue(runCatching { collaboration.confirm(proposal) }.isFailure)
         allow()
-        b.update { it.choose(settings, ConversationAction.Configure(model.id)) }
+        b.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(model.id)) }
         assertEquals(TurnOutcome.Completed, send())
         assertEquals(0, starts)
         assertTrue(db.reopen(b.id).messageNodes.isEmpty())
@@ -1132,7 +1138,7 @@ class SessionCollaborationTest {
         assertNotNull(b.commitSupplement(ConversationAction.Supplement(target, text("private instruction"))))
         val approvals = b.chat.pendingToolCalls
         for (call in approvals) {
-            assertTrue(engine.resolveToolApproval(b, call.approvalId, ToolApprovalState.Approved) { run(b, it) })
+            assertTrue(approve(b, call.approvalId) { run(b, it) })
         }
         drain()
         assertTrue("private instruction" in requests.getValue(b.id).last())
@@ -1353,7 +1359,7 @@ class SessionCollaborationTest {
         allow()
         beforeStart = { a.inbox.pause() }
         send(); drain()
-        a.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+        a.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
         a.inbox.resume()
         collaboration.dispatch(a)
         drain()
@@ -1984,7 +1990,7 @@ class SessionCollaborationTest {
             db.repo.insertFork(session.id, copy)
             val fork = sessions.acquire(copy.id)
             fork.initialize(load = { db.repo.getConversationById(copy.id) })
-            fork.update { it.choose(settings, ConversationAction.Configure(other.id)) }
+            fork.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(other.id)) }
             fork.flush()
             assertEquals(1, ContextHistory(fork.chat).checkpoints.size)
             assertFalse(collaboration.observe(copy.id).first().active)

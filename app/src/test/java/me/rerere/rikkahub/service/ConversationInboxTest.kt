@@ -56,7 +56,7 @@ class ConversationInboxTest {
         session = open()
         session.inbox.post("done", notice("done"))
         session.inbox.enqueue(text("question"), answer = true)
-        session.update { it.choose(settings, ConversationAction.Configure(b.id)) }
+        session.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(b.id)) }
         val approved = session.committed.value.let { it.debugScopeKey(settings.chatInputs(it).resources) }
         assertTrue(settings.firstChatModels.isEmpty())
         assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
@@ -72,7 +72,7 @@ class ConversationInboxTest {
         val resources = settings.chatInputs(first).resources
         assertEquals(approved, first.debugScopeKey(resources))
         val bound = resources.bind(first)
-        session.update { it.choose(settings, ConversationAction.Configure(a.id)) }
+        session.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(a.id)) }
         val switched = session.committed.value
         assertFalse(approved == switched.debugScopeKey(settings.chatInputs(switched).resources))
         val remembered = settings.rememberFirstSend(first.assistantId, bound.target)
@@ -100,7 +100,7 @@ class ConversationInboxTest {
         var settings = Settings(assistantId = first.id, assistants = listOf(first, second),
             chatModelId = b.id, providers = listOf(owner))
         fun draft(role: Assistant) = settings.newConversation(Uuid.random(), role.id, null)
-        fun selected(role: Assistant, model: Model) = draft(role).choose(settings, ConversationAction.Configure(model.id))
+        fun selected(role: Assistant, model: Model) = draft(role).choose(SettingsCatalog(settings), ConversationAction.Configure(model.id))
         suspend fun send(chat: Conversation, selectDuringReply: Model? = null): Conversation {
             val store = FakeConversationStore(chat)
             val session = ConversationSession(chat.id, chat, backgroundScope, store, {})
@@ -109,7 +109,7 @@ class ConversationInboxTest {
             assertTrue(session.commitQueuedMessage(session.inbox.nextMessage()!!))
             val started = session.committed.value
             val bound = settings.chatInputs(started).resources.bind(started)
-            selectDuringReply?.let { next -> session.update { it.choose(settings, ConversationAction.Configure(next.id)) } }
+            selectDuringReply?.let { next -> session.update { it.choose(SettingsCatalog(settings), ConversationAction.Configure(next.id)) } }
             settings = settings.rememberFirstSend(started.assistantId, bound.target)
             session.confirmFirstSend(started.assistantId)
             return JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(checkNotNull(store.persisted)))

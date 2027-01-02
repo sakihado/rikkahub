@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.service.SettingsCatalog
 import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.liveTurn
@@ -119,7 +121,7 @@ class SubagentRuntimeTest {
         delegate: Tool? = null,
         script: Provider<ProviderSetting> = Script { _, _ -> error("Unexpected request") },
     ): SubagentResult {
-        val definition = delegate ?: SubagentRuntime(child, script, access, limits).delegateTool("test")
+        val definition = delegate ?: SubagentRuntime(child, script, access, limits, meter = AppRequestMeter).delegateTool("test")
         var parentCalls = 0
         val provider = Script { _, _ ->
             if (parentCalls++ == 0) reply(tool("delegate_task", Json.encodeToString(task))) else reply(text("parent done"))
@@ -258,7 +260,7 @@ class SubagentRuntimeTest {
                 try { awaitCancellation() } finally { stopped = true }
             })
         }
-        start.await()
+        kotlinx.coroutines.withTimeout(5000) { start.await() }
         job.cancelAndJoin()
         assertTrue(stopped)
         val interrupted = activities.state.value.values.single()
@@ -299,6 +301,7 @@ class SubagentRuntimeTest {
             resources = latest.localResources(chat), conversation = chat, parentTools = tools,
             loadWorkspace = { id -> entity.takeIf { it.id == id }?.childWorkspace { files() } },
             live = { latest.liveTurn(chat, checkNotNull(chat.config)) },
+            requestMeter = AppRequestMeter,
         ) { selected ->
             assertEquals(setting.id, selected.id)
             Script { messages, params ->
@@ -332,7 +335,7 @@ class SubagentRuntimeTest {
         assertNotEquals(bound.delegation?.scope, bind()?.delegation?.scope)
         latest = enabled.copy(assistants = emptyList())
         assertEquals(Requirement.Confirm, bound.gate(explore))
-        chat = chat.choose(latest, Choice.Local(LocalToolOption.Subagents(), false))
+        chat = chat.choose(SettingsCatalog(latest), Choice.Local(LocalToolOption.Subagents(), false))
         assertTrue(bound.gate(explore) is Requirement.Reject)
         assertNull(bind())
         assertEquals(2, requests)
@@ -354,13 +357,14 @@ class SubagentRuntimeTest {
                     projectPrompt = "private project instructions",
                 ),
             )
-        }.choose(settings, Choice.Shield(HostAccess.PROBE, retainedWorkspace))
+        }.choose(SettingsCatalog(settings), Choice.Shield(HostAccess.PROBE, retainedWorkspace))
         var live = original
         var childRequests = 0
         suspend fun rebuild() = checkNotNull(bindDelegation(
             resources = settings.localResources(live), conversation = live, parentTools = emptyList(),
             loadWorkspace = { error("no file grants") },
             live = { settings.liveTurn(live, checkNotNull(original.config)) },
+            requestMeter = AppRequestMeter,
         ) {
             Script { messages, params ->
                 childRequests++
@@ -398,7 +402,7 @@ class SubagentRuntimeTest {
             approved.copy(config = config.copy(projectPrompt = "changed")),
             approved.copy(config = config.copy(projectPrompt = null)),
             approved.copy(config = config.copy(workspaceId = Uuid.random())),
-            approved.choose(settings, Choice.Shield(HostAccess.OFF, null)),
+            approved.choose(SettingsCatalog(settings), Choice.Shield(HostAccess.OFF, null)),
             checkNotNull(approved.fork(waiting.message.id, emptySet()) { error("no attachments") }),
             checkNotNull(pendingFork.withToolApproval(approvalId, ToolApprovalState.Approved)),
         )) {

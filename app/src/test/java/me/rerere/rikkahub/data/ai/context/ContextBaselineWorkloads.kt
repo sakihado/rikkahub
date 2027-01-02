@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -822,6 +823,7 @@ internal object ContextBaselineWorkloads {
             render = { _, _, _, _ -> error("unexpected visual book render") },
             ocr = { error("unexpected paid OCR") },
             read = { _, _ -> error("unexpected disk read") },
+            mediaRevision = AppRequestMeter.files::mediaRevision,
         ),
     )
 

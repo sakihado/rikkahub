@@ -8,10 +8,23 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 class ArchitectureBoundaryTest {
+    private val runtime = File("../core/runtime/src/main/kotlin/me/rerere/rikkahub")
+
+    @Test fun `kernel is wired once and has no Android service or repository imports`() {
+        val app = File("src/main/java/me/rerere/rikkahub")
+        for (name in listOf("ChatService", "ConversationSession", "TurnEngine", "SessionContext", "ConversationTurnCoordinator")) {
+            assertTrue(runtime.resolve("service/$name.kt").isFile)
+            assertTrue(!app.resolve("service/$name.kt").exists())
+        }
+        val forbidden = Regex("""^import (android\.|androidx\.|org\.koin|me\.rerere\.rikkahub\.(ui\.|data\.(db|repository|datastore)\.))""")
+        runtime.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+            assertTrue(file.path, file.readLines().none { forbidden.containsMatchIn(it) })
+        }
+    }
+
     @Test fun `request preparation has no device services or session writer`() {
-        val root = File("src/main/java/me/rerere/rikkahub")
         for (path in listOf("data/ai/ChatRequestFactory", "data/ai/UsageRecorder", "service/MainContext")) {
-            val source = root.resolve("$path.kt").readText()
+            val source = runtime.resolve("$path.kt").readText()
             for (concrete in listOf("android.", "ConversationSession", "ContextJournal", "ProviderManager", "Repository", "DAO", "FilesManager")) {
                 assertTrue("$path depends on $concrete", concrete !in source)
             }
@@ -30,7 +43,7 @@ class ArchitectureBoundaryTest {
         val root = File("src/main/java/me/rerere/rikkahub")
         for (path in listOf("service/ChatService", "service/ConversationMetadataController", "service/ConversationOptions",
             "data/ai/context/LocalTurnScope", "data/ai/tools/ChatToolFactory")) {
-            val text = root.resolve("$path.kt").readText()
+            val text = (if (path.endsWith("ChatToolFactory")) root else runtime).resolve("$path.kt").readText()
             assertTrue(path, "HostPrivilegeManager" !in text && "IS_PLAY_STORE" !in text)
         }
         assertTrue("ChatService" !in root.resolve("data/ai/tools/local/LocalTools.kt").readText())
@@ -45,14 +58,14 @@ class ArchitectureBoundaryTest {
             "service/DebugActions", "service/DebugApproval", "service/DebugRead", "service/CrossSessionCoordinator",
             "service/CollaborationView", "service/SessionCollaboration", "service/CollaborationGrant", "service/CollaborationHistory", "service/CollaborationShell",
         )) {
-            val imports = root.resolve("$name.kt").readLines().filter { forbidden.containsMatchIn(it) }
+            val imports = (if (name.endsWith("ChatToolFactory")) root else runtime).resolve("$name.kt").readLines().filter { forbidden.containsMatchIn(it) }
             assertTrue("$name must take resolved inputs, not $imports", imports.isEmpty())
         }
     }
 
     @Test
     fun `conversation commands and diagnostic reads must not import HTTP or web DTOs`() {
-        val service = File("src/main/java/me/rerere/rikkahub/service")
+        val service = runtime.resolve("service")
         for (name in listOf("ChatService", "ConversationAction", "DebugRead", "ConversationStream",
             "PublicOptions", "ConversationTurnCoordinator", "DatabaseConversationStore")) {
             val directory = if (name == "DatabaseConversationStore") {
@@ -91,7 +104,7 @@ class ArchitectureBoundaryTest {
             }
         }
         // The host may resolve a workspace. The two protocol adapters only emit TurnEvents.
-        val service = File("src/main/java/me/rerere/rikkahub/service")
+        val service = runtime.resolve("service")
         val forbidden = Regex(
             """^import\s+(androidx\.room\.|me\.rerere\.rikkahub\.data\.(db|repository)\.)""",
         )
@@ -108,11 +121,15 @@ class ArchitectureBoundaryTest {
         val forbiddenContext = Regex(
             """^import\s+(me\.rerere\.ai\.(provider\.providers\.|util\.(AndroidRequestFiles|replayTarget|mediaRevision|estimateRequestBytes|inspectHistoryTrim|listAttachments))|me\.rerere\.rikkahub\.data\.ai\.AppRequestMeter|java\.io\.File|java\.net\.URI)\b""",
         )
-        val contextDir = root.resolve("data/ai/context")
+        val contextDir = runtime.resolve("data/ai/context")
         val contextFiles = contextDir.listFiles { f -> f.isFile && f.extension == "kt" }?.sortedBy { it.name }.orEmpty()
         assertTrue("Expected context files in $contextDir", contextFiles.isNotEmpty())
         for (file in contextFiles) {
-            val imports = file.readLines().filter { forbiddenContext.containsMatchIn(it.trimStart()) }
+            val engineImports = setOf("estimateRequestBytes", "inspectHistoryTrim", "listAttachments")
+            val imports = file.readLines().filter { line ->
+                forbiddenContext.containsMatchIn(line.trimStart()) &&
+                    !(file.name == "RequestMeter.kt" && line.substringAfterLast('.') in engineImports)
+            }
             assertTrue("${file.name} must measure through RequestMeter, not $imports", imports.isEmpty())
         }
         val forbiddenSheet = Regex(

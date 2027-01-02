@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -83,7 +84,7 @@ class SubagentActivitiesTest {
                     reply(UIMessagePart.Text("sibling answer"))
                 }
             }
-            val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true })
+            val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true }, meter = AppRequestMeter)
                 .delegateTool("test")
             var requests = 0
             fun task(name: String) = UIMessagePart.Tool(name, "delegate_task", Json.encodeToString(DelegateTask(name, "$name task")))
@@ -305,7 +306,7 @@ class SubagentActivitiesTest {
                         reply(UIMessagePart.Text("v2 sibling answer"))
                     }
                 }
-                val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true })
+                val delegate = SubagentRuntime(LocalExecutionTarget(Model("child"), setting, false), child, ChildAccess(files) { true }, meter = AppRequestMeter)
                     .delegateTool("test")
                 var requests = 0
                 fun task(name: String) = UIMessagePart.Tool(name, "delegate_task", Json.encodeToString(DelegateTask(name, "$name task")))

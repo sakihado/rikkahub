@@ -8,7 +8,7 @@ import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 
-const val ASK_USER_TOOL_NAME = "ask_user"
+
 
 fun buildAskUserTool(): Tool = Tool(
     name = ASK_USER_TOOL_NAME,

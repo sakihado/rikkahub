@@ -11,30 +11,6 @@ import java.nio.file.attribute.BasicFileAttributes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
-/** Literal name and optional line search. The API never accepts host paths or shell patterns. */
-data class WorkspaceDiscovery(
-    val path: String,
-    val recursive: Boolean,
-    val name: String,
-    val limit: Int,
-    val query: String? = null,
-    val ignoreCase: Boolean = false,
-) {
-    fun validate() {
-        val root = WorkspaceManager.ROOTFS_WORKSPACE_DIR
-        require(path == root || path.startsWith("$root/")) { "Use a directory under $root" }
-        require(path.length <= 1024 && path.none { it.isISOControl() || it == '\\' } &&
-            path.split('/').none { it == ".." || it == "." || it.startsWith(".l2s.") }) { "Invalid workspace path" }
-        require(name.length <= 128 && limit in 1..100) { "Use a shorter name and a limit in 1..100" }
-        require(query == null || (query.isNotBlank() && query.length <= 256 && query.none { it == '\n' || it == '\r' })) {
-            "query must be a non-blank, single-line literal of at most 256 characters"
-        }
-    }
-}
-
-data class DiscoveryHit(val path: String, val directory: Boolean, val line: Int? = null, val snippet: String? = null)
-data class DiscoveryPage(val hits: List<DiscoveryHit>, val skipped: Int, val truncated: Boolean)
-
 private const val MAX_ENTRIES = 20_000
 private const val MAX_BYTES = 24 * 1024 * 1024
 private const val MAX_FILE = 512 * 1024
@@ -125,7 +101,7 @@ internal class WorkspaceScanner(
                         } else if (attrs.isRegularFile && matches) {
                             if (request.query == null) add(DiscoveryHit(path, false))
                             else if (attrs.size() > fileLimit) skipped++
-                            else search(entry, path, request.query)
+                            else search(entry, path, checkNotNull(request.query))
                         }
                     } catch (_: IOException) {
                         skipped++

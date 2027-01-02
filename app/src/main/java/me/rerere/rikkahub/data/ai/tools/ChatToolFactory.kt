@@ -158,7 +158,7 @@ class ChatToolFactory(
         }
         register(createConversationHistoryTool(ConversationHistoryReader(
             currentMessages = { currentHistory().first.modelBranch }, toolOutputStore = toolOutputStore, conversationId = conversationId,
-        ), stages = { currentHistory().first }, onRead = { scope.research?.read(it) }, handoff = currentHandoff))
+        ), stages = { currentHistory().first }, onRead = { scope.recordRead(it) }, handoff = currentHandoff))
         register(scope.sessionState.definition(scope.toolBinding(SESSION_STATE), verifyArchive = { id, bytes ->
             toolOutputStore.withArchive(conversationId, id, bytes) { Unit }
         }, current = currentHistory))

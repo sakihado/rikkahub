@@ -179,6 +179,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     inputs.files(
         fileTree("$rootDir/core/storage/schemas") { include("**/*.json") },
         "$rootDir/core/storage/src/main/java/me/rerere/rikkahub/service/DatabaseConversationStore.kt",
+        fileTree("$rootDir/core/runtime/src/main/kotlin") { include("**/*.kt") },
         fileTree("$rootDir/acp/src/main/java") { include("**/*.kt") },
         fileTree("$rootDir/capabilities/src/main/java") { include("**/*.kt") },
         fileTree("src/main/java/me/rerere/rikkahub") {
@@ -562,6 +563,7 @@ dependencies {
     implementation(project(":core:runtime"))
     implementation(project(":core:storage"))
     testImplementation(testFixtures(project(":core:storage")))
+    testImplementation(testFixtures(project(":core:runtime")))
     implementation(project(":web"))
     implementation(project(":document"))
     implementation(project(":search"))
@@ -591,4 +593,12 @@ dependencies {
     androidTestImplementation(libs.androidx.room.testing)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
+}
+
+// JVM integration tests exercise the actual runtime against Android adapters (Room, Web,
+// Shell, ACP). Friend only the test compiler to the compiled main jar, never App production.
+val runtimeJar = project(":core:runtime").layout.buildDirectory.dir("libs")
+tasks.withType<KotlinCompile>().matching { it.name.endsWith("UnitTestKotlin") }.configureEach {
+    friendPaths.from(runtimeJar.map { it.asFileTree.matching { include("runtime.jar", "runtime-*.jar") } })
+    dependsOn(":core:runtime:jar")
 }

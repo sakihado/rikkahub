@@ -18,15 +18,6 @@ fun Instant.toLocalDate(): String {
         .format(localDateTime)
 }
 
-fun Instant.toLocalDateTime(): String {
-    val zoneId = ZoneId.systemDefault()
-    val localDateTime = this.atZone(zoneId).toLocalDateTime()
-
-    return DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-        .withLocale(Locale.getDefault())
-        .format(localDateTime)
-}
-
 fun Instant.toLocalTime(): String {
     val zoneId = ZoneId.systemDefault()
     val localDateTime = this.atZone(zoneId).toLocalDateTime()

@@ -62,25 +62,6 @@ data class BackgroundShellTask(
     val endedAt: Long? = null,
 )
 
-/** 发给会话收件箱的通知变化, 由 ChatService 转给对应会话; [key] 对应 [QueuedNotice.key] */
-sealed interface BackgroundShellNoticeEvent {
-    val conversationId: Uuid
-    val key: String
-
-    /** 命令自行结束, 或被用户终止 */
-    data class Posted(
-        override val conversationId: Uuid,
-        override val key: String,
-        val notice: UIMessagePart.Notice,
-    ) : BackgroundShellNoticeEvent
-
-    /** 模型已经读到了全部输出或终止了命令, 还没发出的通知不用再发 */
-    data class Withdrawn(
-        override val conversationId: Uuid,
-        override val key: String,
-    ) : BackgroundShellNoticeEvent
-}
-
 /** 一次读取的结果, [output] 为上次读取之后的新输出, 超出上限时跳过了中间的 [skippedBytes] 字节 */
 class BackgroundShellOutput(
     val task: BackgroundShellTask,

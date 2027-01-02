@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.service.SettingsCatalog
 import me.rerere.rikkahub.service.DiagnosticDispatch
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
@@ -114,10 +115,10 @@ class ChatRequestFactoryBindingTest {
             var current = source
             val turn = ChatTurnContext(settings.retryPolicy(), source, null, LocalTurnScope(resources, source),
                 bindingIsCurrent = {
-                    d.checkDispatch(current, settings, item.debugRequestId, item.editedBy)
+                    d.checkDispatch(current, SettingsCatalog(settings), item.debugRequestId, item.editedBy)
                     true
                 }, tools = listOf(buildDebugActionTool(), buildDebugReadTool { error("no diagnostic read") },
-                    buildDebugActionTool().copy(name = "assign_session")))
+                    buildDebugActionTool().copy(name = "assign_session")), meter = AppRequestMeter)
             val tools = turn.executorsForTurn(item.isDelegated)
             assertTrue(tools.isEmpty())
             val request = AgentRequest(manager.getProviderByType(turn.providerSetting), turn.providerSetting,
@@ -126,7 +127,7 @@ class ChatRequestFactoryBindingTest {
                 runAgent(request, object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                         if (change == "revoke") d.revoke(observer, source.id)
-                        if (change == "switch") current = source.choose(settings, ConversationAction.Configure(b.id))
+                        if (change == "switch") current = source.choose(SettingsCatalog(settings), ConversationAction.Configure(b.id))
                         return StepRequest(messages, turn.chatParams(tools))
                     }
                 }).last()
@@ -156,25 +157,25 @@ class ChatRequestFactoryBindingTest {
         val pending = original.newConversation(Uuid.random(), role.id, null)
             .updateCurrentMessages(listOf(UIMessage.user("before"), answer, UIMessage.user("next")))
         val options = MaintenanceOptions(intent = MaintenanceIntent.HANDOFF)
-        val blocked = pending.manualPlan(original.localTarget(pending), options, MaintenanceOrigin.USER).second
+        val blocked = pending.manualPlan(original.localTarget(pending), options, MaintenanceOrigin.USER, meter = AppRequestMeter).second
         val changed = original.copy(assistants = listOf(role.copy(customHeaders = header("two"))))
         val unavailable = pending.options(changed.localOptions(pending), true, ToolEnvironment())
         assertFalse(unavailable.canGenerate || unavailable.canCompress)
         assertTrue(unavailable.unavailable.any { "迁" in it })
         assertTrue(runCatching { changed.requireChatTarget(pending) }.isFailure)
-        assertTrue(runCatching { changed.compressionInputs(pending).compressionContext(pending) { error("no dispatch") } }.isFailure)
+        assertTrue(runCatching { changed.compressionInputs(pending).compressionContext(pending, meter = AppRequestMeter) { error("no dispatch") } }.isFailure)
 
         fun migrated(value: String) = original.copy(assistants = listOf(role.copy(customHeaders = emptyList())),
             providers = listOf(owner.copy(models = listOf(entry.copy(customHeaders = header(value))))))
         val cleaned = migrated("one")
         assertFalse(pending.options(cleaned.localOptions(pending), true, ToolEnvironment()).canGenerate)
-        val chat = pending.preview(cleaned, role.id).commit(cleaned, pending)
+        val chat = pending.preview(SettingsCatalog(cleaned), role.id).commit(SettingsCatalog(cleaned), pending)
         var live = cleaned.copy(assistants = emptyList())
         val first = live.compressionInputs(chat)
-        val preview = chat.manualPlan(first.resources.target, options, MaintenanceOrigin.USER).second
+        val preview = chat.manualPlan(first.resources.target, options, MaintenanceOrigin.USER, meter = AppRequestMeter).second
         assertTrue(preview.requiresModel)
         assertTrue(runCatching { preview.requireApproval(options, blocked.version, true) }.isFailure)
-        val before = first.compressionContext(chat) { live.liveTurn(chat, checkNotNull(chat.config), compression = true) }
+        val before = first.compressionContext(chat, meter = AppRequestMeter) { live.liveTurn(chat, checkNotNull(chat.config), compression = true) }
         val requests = mutableListOf<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -188,7 +189,7 @@ class ChatRequestFactoryBindingTest {
         val manager = ProviderManager(client, null) { _, _ -> error("not an account") }
         live = migrated("two").copy(assistants = emptyList())
         val inputs = live.compressionInputs(chat)
-        val (plan, confirmed) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG)
+        val (plan, confirmed) = chat.manualPlan(inputs.resources.target, options, MaintenanceOrigin.DEBUG, meter = AppRequestMeter)
         val stale = runCatching { confirmed.requireApproval(options, preview.version, true) }.exceptionOrNull()
         assertEquals("STALE_MAINTENANCE", (stale as ContextStateException).errorCode)
         assertFalse(before.target.source.sameTarget(checkNotNull(live.selectedSource(chat))))
@@ -197,7 +198,7 @@ class ChatRequestFactoryBindingTest {
         } }.isFailure)
         assertTrue(requests.isEmpty())
         confirmed.requireApproval(options, confirmed.version, true)
-        val turn = inputs.compressionContext(chat) { live.liveTurn(chat, checkNotNull(chat.config), compression = true) }
+        val turn = inputs.compressionContext(chat, meter = AppRequestMeter) { live.liveTurn(chat, checkNotNull(chat.config), compression = true) }
         suspend fun send(messages: List<UIMessage>, prompt: String) = turn.dispatchCompression(messages, prompt) {
             manager.getProviderByType(turn.providerSetting)
         }.message.toText()
@@ -237,7 +238,7 @@ class ChatRequestFactoryBindingTest {
         ))
         val chat = draft.updateCurrentMessages(listOf(UIMessage.user("first"), prior, UIMessage.user("next")))
         var live = initial
-        fun turn() = live.compressionInputs(chat).compressionContext(chat) {
+        fun turn() = live.compressionInputs(chat).compressionContext(chat, meter = AppRequestMeter) {
             live.liveTurn(chat, checkNotNull(chat.config), compression = true)
         }
         val bodies = mutableListOf<String>()
@@ -255,7 +256,7 @@ class ChatRequestFactoryBindingTest {
         val old = turn()
         var policy = chat.contextState.policy
         val automatic = ChatTurnContext(old.retry, chat, null, old.scope, { true }, emptyList(),
-            compressionAllowed = { policy.canHandoff })
+            compressionAllowed = { policy.canHandoff }, meter = AppRequestMeter)
         // Withdraw only automatic authorization after compiling the complete summary request.
         assertTrue(runCatching {
             automatic.dispatchCompression(chat.currentMessages, "summary", trace = { event, _ ->
@@ -291,8 +292,8 @@ class ChatRequestFactoryBindingTest {
         val target = settings.requireChatTarget(source)
         val scope = LocalTurnScope(settings.localResources(source), source)
         val options = source.options(settings.localOptions(source), false, ToolEnvironment())
-        val switched = source.choose(settings, ConversationAction.Configure(b.id))
-        val revoked = switched.choose(settings, ConversationAction.Search(false, false))
+        val switched = source.choose(SettingsCatalog(settings), ConversationAction.Configure(b.id))
+        val revoked = switched.choose(SettingsCatalog(settings), ConversationAction.Search(false, false))
         val disabled = settings.copy(providers = listOf(route.copy(enabled = false)))
 
         for (stream in listOf(false, true)) {
@@ -327,7 +328,7 @@ class ChatRequestFactoryBindingTest {
                 val turn = ChatTurnContext(settings.retryPolicy(), source, null, scope, bindingIsCurrent = {
                     val (s, c) = if (bodies.isEmpty()) settings to source else next to chat
                     scope.requestCurrent(s.localResources(c, scope.choices), c, checkSearch = options.exposed.search != SearchMode.OFF)
-                }, tools = emptyList(), options = options)
+                }, tools = emptyList(), options = options, meter = AppRequestMeter)
                 val request = AgentRequest(manager.getProviderByType(target.setting), target.setting,
                     listOf(UIMessage.user("ask")), stream = stream, checkBinding = { check(turn.bindingIsCurrent()) { "revoked" } })
                 val result = runCatching {
@@ -358,14 +359,14 @@ class ChatRequestFactoryBindingTest {
             providers = listOf(ProviderSetting.OpenAI(models = listOf(model))),
         )
         val source = settings.newConversation(Uuid.random(), assistant.id, null)
-            .choose(settings, ConversationAction.Search(web = true, builtIn = false))
+            .choose(SettingsCatalog(settings), ConversationAction.Search(web = true, builtIn = false))
         val target = settings.requireChatTarget(source)
         val scope = LocalTurnScope(settings.localResources(source), source)
 
         assertTrue(BuiltInTools.Search in model.tools)
         assertFalse(BuiltInTools.Search in target.model.tools)
         assertTrue(compressionBindingCurrent(scope, source, settings.localResources(source), source))
-        val changed = source.choose(settings, ConversationAction.Search(web = false, builtIn = true))
+        val changed = source.choose(SettingsCatalog(settings), ConversationAction.Search(web = false, builtIn = true))
         assertFalse(compressionBindingCurrent(scope, source, settings.localResources(source), changed))
     }
 
@@ -383,7 +384,7 @@ class ChatRequestFactoryBindingTest {
         val source = settings.newConversation(Uuid.random(), assistant.id, null)
         val scope = LocalTurnScope(settings.localResources(source), source)
         val target = settings.requireChatTarget(source)
-        val switched = source.choose(settings, ConversationAction.Configure(modelB.id))
+        val switched = source.choose(SettingsCatalog(settings), ConversationAction.Configure(modelB.id))
 
         assertTrue(scope.requestCurrent(settings.localResources(source), switched))
         assertFalse(compressionBindingCurrent(scope, source, settings.localResources(source), switched))

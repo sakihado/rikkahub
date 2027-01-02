@@ -35,7 +35,7 @@ import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
-import me.rerere.rikkahub.service.acp.AcpTarget
+import me.rerere.rikkahub.service.acp.workspaceTarget
 import me.rerere.rikkahub.service.acp.AcpTurnHost
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -71,7 +71,7 @@ class AcpTurnHostTest {
             .also { submittingMessage = it }
 
     private suspend fun ConversationSession.send(pipe: AgentPipe, fingerprint: String = "fixture"): TurnOutcome =
-        AcpTurnHost { AcpTarget("/fixture", fingerprint) { pipe } }.send(this, claimInput()) { prepared ->
+        AcpTurnHost { workspaceTarget("/fixture", fingerprint) { pipe } }.send(this, claimInput()) { prepared ->
             TurnEngine().runTurn(this, "test-${Uuid.random()}") { prepared }
         }
 
@@ -100,7 +100,7 @@ class AcpTurnHostTest {
                     val next = (session.inbox.takeNext() as InboxTurn.Message).message
                     session.submittingMessage = next
                     var opened = false
-                    val host = AcpTurnHost { AcpTarget("/fixture", "fixture") { opened = true; error("offline") } }
+                    val host = AcpTurnHost { workspaceTarget("/fixture", "fixture") { opened = true; error("offline") } }
                     assertTrue(runCatching { host.send(session, next) { error("no dispatch") } }.isFailure)
                     assertTrue(opened)
                     assertEquals(if (first) 0 else 1, session.inbox.state.value.messages.size)
@@ -230,7 +230,7 @@ class AcpTurnHostTest {
         val failed = FakeConversationStore(existing).apply { beforeWrite = { throw IOException("barrier") } }
         val session = loaded(failed)
         var opened = 0
-        val host = AcpTurnHost { AcpTarget("/fixture", "fixture") { opened++; AgentPipe("A5-allow") } }
+        val host = AcpTurnHost { workspaceTarget("/fixture", "fixture") { opened++; AgentPipe("A5-allow") } }
         val error = runCatching { host.send(session, session.claimInput()) { error("not dispatched") } }.exceptionOrNull()
         assertTrue(error is IOException)
         assertEquals(0, opened)
@@ -286,7 +286,7 @@ class AcpTurnHostTest {
         val session = loaded(store)
         val pipe = AgentPipe("A1-auth")
         val host = AcpTurnHost {
-            AcpTarget("/fixture", "fixture") {
+            workspaceTarget("/fixture", "fixture") {
                 assertEquals("Count", store.writes.single().second.currentMessages.single().toText())
                 pipe
             }
@@ -370,7 +370,7 @@ class AcpTurnHostTest {
         val session = loaded(store)
         val pipe = AgentPipe("A1-auth")
         val host = AcpTurnHost {
-            AcpTarget("/fixture", "fixture") {
+            workspaceTarget("/fixture", "fixture") {
                 assertEquals("Count", store.persisted!!.currentMessages.single().toText())
                 pipe
             }

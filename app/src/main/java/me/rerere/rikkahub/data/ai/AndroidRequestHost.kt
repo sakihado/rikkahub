@@ -36,6 +36,9 @@ internal class AndroidRequestHost(
     override val workspace get() = this
     override val media = GeneratedMediaSaver(filesManager::saveGeneratedImage)
     override fun prompt(binding: LocalTurnBinding, nickname: String) = androidPrompt(binding.role, binding.target.model, nickname)
+    override fun readDocument(part: me.rerere.ai.ui.UIMessagePart.Document, file: java.io.File) =
+        me.rerere.rikkahub.data.ai.transformers.readDocumentContent(part, file)
+
     override fun invalidSummary() = context.getString(R.string.chat_page_compress_tool_call_response)
     override fun render(document: UIMessagePart.Document, file: File, spec: VisualBookSpec, progress: (String) -> Unit) =
         context.renderBook(document, file, spec, progress)

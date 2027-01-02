@@ -9,11 +9,6 @@ import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.workspace.WorkspaceType
 import kotlin.uuid.Uuid
 
-/** A click refers to one entry, not an arbitrary path supplied by a composable. */
-internal data class SourceSelection(val parent: Uuid, val part: Int, val run: Uuid, val source: Int)
-
-internal data class SourceLine(val number: Int, val text: String, val cited: Boolean)
-
 /** Recheck the selected branch and workspace on both sides of IO. Old receipts have no file identity. */
 internal suspend fun SourceSelection.readPreview(
     current: () -> Pair<SubagentTask, Uuid>?,

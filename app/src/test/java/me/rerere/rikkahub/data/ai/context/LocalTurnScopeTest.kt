@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.service.SettingsCatalog
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.service.Choice
@@ -183,7 +184,7 @@ class LocalTurnScopeTest {
             val live = settings.copy(assistants = listOf(grant))
             assertEquals(sameStore, old.requestCurrent(live.localResources(source), source))
             // The old route is still configured but no longer selected. Verify the recorded call-v2 binding.
-            val selected = source.choose(live, ConversationAction.Configure(next.id))
+            val selected = source.choose(SettingsCatalog(live), ConversationAction.Configure(next.id))
             val scope = LocalTurnScope(live.localResources(selected), selected)
             fun latest() = live.liveTurn(selected, scope.choices)
             val reader = ConversationHistoryReader(store, source.id) { scope.history(::latest, null, null) }
@@ -235,9 +236,9 @@ class LocalTurnScopeTest {
 
     @Test
     fun `changed environment or host revocation during suspended lookup rejects stale access`() = runTest {
-        val granted = chat.choose(settings, Choice.Shield(HostAccess.PROBE, retainedWorkspace))
+        val granted = chat.choose(SettingsCatalog(settings), Choice.Shield(HostAccess.PROBE, retainedWorkspace))
         val scope = LocalTurnScope(settings.localResources(granted), granted)
-        val rebound = granted.choose(settings, Choice.Workspace(Uuid.random()))
+        val rebound = granted.choose(SettingsCatalog(settings), Choice.Workspace(Uuid.random()))
         assertNull(rebound.workspaceCwd)
         assertFalse(rebound.workspaceHostAccess)
         assertEquals(chat.config?.projectPrompt, rebound.config?.projectPrompt)
@@ -275,7 +276,7 @@ class LocalTurnScopeTest {
     @Test
     fun `ordinary provider edits and parent model changes keep the captured route but a changed endpoint does not`() {
         val initial = LocalTurnScope(settings.localResources(chat), chat)
-        val changed = chat.choose(settings, ConversationAction.Configure(next.id))
+        val changed = chat.choose(SettingsCatalog(settings), ConversationAction.Configure(next.id))
         val captured = checkNotNull(settings.localTarget(chat, stream = false))
         val selectedForNextTurn = checkNotNull(settings.localTarget(changed, stream = false))
         assertEquals(original.id, captured.model.id)

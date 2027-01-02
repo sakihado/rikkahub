@@ -86,11 +86,13 @@ class ConversationSessionTest {
                         return 1
                     }
                 }
-                val actions = ConversationFavorites(manager, me.rerere.rikkahub.data.repository.FavoriteRepository(dao))
+                val rows = me.rerere.rikkahub.data.repository.FavoriteRepository(dao)
+                val changes = FavoriteChanges(manager)
+                val actions = ConversationFavorites(changes, rows)
                 val session = manager.acquire(chat.id)
                 session.initialize(load = { chat })
                 fun marked() = session.committed.value.messageNodes.single().isFavorite
-                actions.toggle(chat.id, node.id)
+                changes.changeFavorite(chat.id, node.id) { rows.toggle(checkNotNull(it)) }
                 val first = checkNotNull(row)
                 assertTrue(marked())
                 assertTrue(actions.setListed(first, restore = false))
@@ -99,7 +101,7 @@ class ConversationSessionTest {
                 assertTrue(marked())
                 assertEquals(first, row)
                 assertTrue(actions.setListed(first, restore = false))
-                actions.toggle(chat.id, node.id)
+                changes.changeFavorite(chat.id, node.id) { rows.toggle(checkNotNull(it)) }
                 val newer = checkNotNull(row).copy(updatedAt = first.updatedAt + 1)
                 row = newer
                 assertFalse(actions.setListed(first, restore = false))
@@ -253,14 +255,14 @@ class ConversationSessionTest {
         val settings = Settings()
         val withRole = session.committed.value.bindConfig(settings)
         assertTrue(session.updateConfiguration(
-            transform = { withRole.withSupplementalPrompt(settings, "edited") },
+            transform = { withRole.withSupplementalPrompt(SettingsCatalog(settings), "edited") },
             persist = { store.persisted = store.persisted?.withSavedConfiguration(it) },
         ))
         assertEquals("edited", session.committed.value.config?.projectPrompt)
         assertEquals("edited", store.persisted?.config?.projectPrompt)
         assertEquals(config.workspaceId, store.persisted?.config?.workspaceId)
         assertTrue(session.updateConfiguration(
-            transform = { it.withSupplementalPrompt(settings, null) },
+            transform = { it.withSupplementalPrompt(SettingsCatalog(settings), null) },
             persist = { store.persisted = store.persisted?.withSavedConfiguration(it) },
         ))
         assertNull(session.committed.value.config?.projectPrompt)
@@ -566,7 +568,7 @@ class ConversationSessionTest {
         session.initialize(load = { store.persisted })
         session.update { it.updateCurrentMessages(listOf(UIMessage.assistant("new reply"))) }
         suspend fun edit(text: String?) = session.updateConfiguration(
-            transform = { it.withCustomPrompt(current, text) },
+            transform = { it.withCustomPrompt(SettingsCatalog(current), text) },
             persist = { updated -> store.persisted = store.persisted!!.copy(
                 config = storedConfig(updated.storedConfig()), customSystemPrompt = updated.customSystemPrompt,
             ) },
@@ -578,11 +580,11 @@ class ConversationSessionTest {
         assertTrue(store.persisted!!.messageNodes.isEmpty())
         assertEquals("hidden", store.persisted!!.activeCustomSystemPrompt)
         assertTrue(runCatching {
-            session.updateConfiguration({ it.withCustomPrompt(current, "new prompt") }, { error("write failed") })
+            session.updateConfiguration({ it.withCustomPrompt(SettingsCatalog(current), "new prompt") }, { error("write failed") })
         }.isFailure)
         assertEquals("hidden", session.revisions.value.conversation.activeCustomSystemPrompt)
         session.updateConfiguration(
-            transform = { it.choose(current, ConversationAction.Search(false, false)) },
+            transform = { it.choose(SettingsCatalog(current), ConversationAction.Search(false, false)) },
             persist = { store.persisted = store.persisted!!.withSavedConfiguration(it) },
         )
         assertEquals("new prompt", session.revisions.value.conversation.activeCustomSystemPrompt)

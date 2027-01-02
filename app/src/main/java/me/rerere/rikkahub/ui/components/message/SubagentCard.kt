@@ -221,7 +221,7 @@ internal fun SubagentDetail(task: SubagentTask, index: Int, pending: Boolean) {
         if (sources.isNotEmpty() && task.runId != null) {
             SectionLabel(R.string.chat_subagent_sources)
             sources.forEachIndexed { sourceIndex, source ->
-                val selection = SourceSelection(task.parentId, index, task.runId, sourceIndex)
+                val selection = SourceSelection(task.parentId, index, checkNotNull(task.runId), sourceIndex)
                 key(selection, source) {
                     val location = source.location + (source.line?.let { ":$it" } ?: "")
                     if (task.result?.profile == "research") {

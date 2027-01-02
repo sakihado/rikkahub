@@ -25,7 +25,7 @@ import me.rerere.rikkahub.data.ai.history.HistoryText
 import me.rerere.rikkahub.data.ai.history.MAX_READ_CHARS
 import me.rerere.rikkahub.data.ai.history.HistorySource
 
-internal const val CONVERSATION_HISTORY = "conversation_history"
+
 
 internal fun createConversationHistoryTool(
     reader: ConversationHistoryReader,

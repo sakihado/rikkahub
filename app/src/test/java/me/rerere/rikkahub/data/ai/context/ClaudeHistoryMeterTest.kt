@@ -79,13 +79,13 @@ class ClaudeHistoryMeterTest {
             goal = MaintenanceGoal.MAX, keepTurns = 0)
         for (route in listOf(plain, compat)) {
             val target = checkNotNull(settings.copy(providers = listOf(route)).localTarget(chat))
-            val (autoPlan, preview) = chat.manualPlan(target, smart, MaintenanceOrigin.USER)
+            val (autoPlan, preview) = chat.manualPlan(target, smart, MaintenanceOrigin.USER, meter = AppRequestMeter)
             assertFalse("${route.clientCompat}: before=${preview.before} gain=${preview.estimatedNetTokens}", preview.requiresModel)
             assertEquals(null, autoPlan.handoff)
             assertEquals(3508, preview.before) // 500 short messages + the retained question
             assertEquals(0L, preview.estimatedNetTokens)
 
-            val (explicit, paid) = chat.manualPlan(target, smart.copy(intent = MaintenanceIntent.HANDOFF), MaintenanceOrigin.USER)
+            val (explicit, paid) = chat.manualPlan(target, smart.copy(intent = MaintenanceIntent.HANDOFF), MaintenanceOrigin.USER, meter = AppRequestMeter)
             val cut = checkNotNull(explicit.handoff)
             assertEquals(3500, cut.estimatedTokens)
             assertEquals(500, cut.slices.size)

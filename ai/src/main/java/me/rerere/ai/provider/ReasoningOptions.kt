@@ -31,37 +31,6 @@ internal fun JsonArray?.readEfforts(id: String, owner: Uuid?): ReasoningCatalog?
 
 /** Client intent vs. distinct wire choices. A missing key means omission, not explicit AUTO/OFF.
  * Catalog hints are advisory: absent is not the same as a channel listing no efforts. */
-data class ReasoningOptions(
-    val selected: ReasoningLevel,
-    val protocol: ProviderProtocol,
-    val enabledOnModel: Boolean,
-    val declaredEfforts: List<String>?,
-    val requests: Map<ReasoningLevel, ReasoningRequest>,
-) {
-    val requested get() = requests.getValue(selected)
-    val distinctChoices get() = requests.keys.groupBy { requests.getValue(it).fields }.values
-
-    // Only offer choices that actually change the outbound fields. Keep the selected spelling
-    // within its group: opening/closing the picker must never normalize MAX to XHIGH, etc.
-    val controls: List<ReasoningLevel> get() = distinctChoices.mapNotNull { levels ->
-        if (selected in levels) return@mapNotNull selected
-        val representative = levels.first()
-        val fields = requests.getValue(representative).fields
-        val effort = fields["reasoning.effort"] ?: fields["reasoning_effort"]
-        if (effort != null && declaredEfforts != null && effort !in declaredEfforts) return@mapNotNull null
-        levels.firstOrNull { it.effort == effort } ?: representative
-    }.sorted()
-
-    fun equivalent(level: ReasoningLevel) = distinctChoices.single { level in it }
-
-}
-
-data class ReasoningRequest(
-    val fields: Map<String, String>,
-    val overridden: Boolean,
-    val protected: Boolean,
-)
-
 // Project known leaves only, never a merged custom object or an arbitrary string from a body.
 private val paths = listOf(
     "reasoning_effort", "reasoning.effort", "reasoning.enabled", "thinking.type", "thinking.budget_tokens",

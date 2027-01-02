@@ -460,7 +460,7 @@ class WorkspaceManager(
         const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
 
         /** Rootfs 内工作区文件区的挂载点 */
-        const val ROOTFS_WORKSPACE_DIR = "/workspace"
+        const val ROOTFS_WORKSPACE_DIR = WORKSPACE_ROOT
 
         /** Rootfs 内执行命令时的 HOME */
         const val ROOTFS_HOME_DIR = "/root"

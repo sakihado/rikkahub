@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.SystemPromptVariables
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
@@ -185,7 +186,7 @@ class ConversationBaselineUpgradeTest {
                             assertNull(removed.localTarget(chat))
                         }
                         val scope = LocalTurnScope(deleted.localResources(chat), chat)
-                        val turn = ChatTurnContext(deleted.retryPolicy(), chat, null, scope, { true }, emptyList())
+                        val turn = ChatTurnContext(deleted.retryPolicy(), chat, null, scope, { true }, emptyList(), meter = AppRequestMeter)
                         val params = turn.chatParams(emptyList())
                         assertEquals(0.42f, params.temperature)
                         assertEquals(0.85f, params.topP)

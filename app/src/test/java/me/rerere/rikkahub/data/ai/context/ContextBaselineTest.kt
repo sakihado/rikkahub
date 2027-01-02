@@ -443,7 +443,7 @@ class ContextBaselineTest {
         }
         val before = prepare(ContextHistory(chat, DataAccess()))
         val options = MaintenanceOptions(MaintenanceIntent.TRIM_ONLY, MaintenanceScope.ALL, goal = MaintenanceGoal.MAX)
-        val (plan, preview) = chat.manualPlan(target, options, MaintenanceOrigin.USER)
+        val (plan, preview) = chat.manualPlan(target, options, MaintenanceOrigin.USER, meter = AppRequestMeter)
         preview.requireApproval(options, preview.version, false)
         assertEquals(3, preview.counts["PROTOCOL"])
         assertFalse("OUTSIDE_RANGE" in preview.counts)
@@ -487,6 +487,7 @@ class ContextBaselineTest {
             options = options,
             origin = MaintenanceOrigin.USER,
             access = DataAccess(),
+            meter = AppRequestMeter,
         )
         assertFalse(preview.requiresModel)
 
@@ -843,7 +844,7 @@ class ContextBaselineTest {
             val outcome = engine.runBaseline(session, "resume-$withNotes", breakpoint = interrupted, originals = originals) { chat ->
                 val scope = LocalTurnScope(fixture.settings.localResources(chat), chat)
                 val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.providerB, fixture.modelB)
-                val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools)
+                val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools, meter = AppRequestMeter)
                 val params = TextGenerationParams(fixture.modelB, tools = tools, sessionId = chat.id.toString())
                 val maintenance = SessionContext(session.contextPort(), turn, { _, _, _, _ ->
                     summaryCalls++
@@ -1021,7 +1022,7 @@ class ContextBaselineTest {
         val outcome = engine.runBaseline(session, "parity-turn", originals = originals) { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
             val compiler = ContextBaselineWorkloads.offlineCompiler(providerSetting, model)
-            val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools)
+            val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools, meter = AppRequestMeter)
             val params = TextGenerationParams(model, tools = tools, sessionId = chat.id.toString())
             prices = turn.chatPrices
             val recorded = recorder.wrap(fakeProvider, UsageTag(UsageSource.CHAT, conversationId = chat.id), prices, scope::research)
@@ -1093,6 +1094,7 @@ class ContextBaselineTest {
             MaintenanceOptions(intent = MaintenanceIntent.TRIM_ONLY, scope = MaintenanceScope.ALL, goal = MaintenanceGoal.MAX),
             MaintenanceOrigin.USER,
             access = DataAccess(),
+            meter = AppRequestMeter,
         )
 
         // Single-message ContextAction.TRIM on fresh un-trimmed copy of the committed conversation
@@ -1117,7 +1119,7 @@ class ContextBaselineTest {
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()
         val manager = ProviderManager(client, null) { _, _ -> error("no account") }
-        val compTurn = settings.compressionInputs(committed).compressionContext(committed) {
+        val compTurn = settings.compressionInputs(committed).compressionContext(committed, meter = AppRequestMeter) {
             settings.liveTurn(committed, checkNotNull(committed.config), compression = true)
         }
         compTurn.dispatchCompression(hUntrimmed.branch.takeWhile { it.id != q2.id }, "Summarize prior module log inspection.") {

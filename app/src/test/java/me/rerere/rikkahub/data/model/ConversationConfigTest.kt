@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.AppRequestMeter
+import me.rerere.rikkahub.service.SettingsCatalog
 import me.rerere.rikkahub.data.ai.tools.local.buildAndroidShellTool
 import me.rerere.rikkahub.hostshell.HostShellResult
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -159,24 +161,24 @@ class ConversationConfigTest {
     fun `tool defaults do not change stored role or active prompt and applying a role does not enable hidden text`() {
         val first = assistant.copy(name = "old", systemPrompt = "{{char}}", temperature = 0.5f, allowConversationSystemPrompt = true)
         val s = settings(first)
-        val manual = s.newConversation(Uuid.random(), first.id, null).withCustomPrompt(s, first.systemPrompt)
+        val manual = s.newConversation(Uuid.random(), first.id, null).withCustomPrompt(SettingsCatalog(s), first.systemPrompt)
         val second = first.copy(name = "new", systemPrompt = "updated", temperature = 0.1f, streamOutput = false,
             topP = 0.7f, maxTokens = 256, localTools = listOf(LocalToolOption.Clipboard), enableTimeReminder = true)
         val edited = settings(second)
-        val tools = manual.choose(edited, Choice.ReapplyTools)
+        val tools = manual.choose(SettingsCatalog(edited), Choice.ReapplyTools)
         assertEquals(second.localTools, tools.config?.localTools)
         assertEquals(first.conversationRole(), tools.config?.role)
         assertEquals(first.systemPrompt, tools.activeCustomSystemPrompt)
-        val applied = tools.preview(edited, first.id).commit(edited, tools)
+        val applied = tools.preview(SettingsCatalog(edited), first.id).commit(SettingsCatalog(edited), tools)
         assertEquals(second.conversationRole(), applied.config?.role)
         assertEquals(first.systemPrompt, applied.activeCustomSystemPrompt)
-        assertNull(applied.withCustomPrompt(edited, null).config?.overrides?.systemPrompt)
+        assertNull(applied.withCustomPrompt(SettingsCatalog(edited), null).config?.overrides?.systemPrompt)
         val hidden = conversation().copy(customSystemPrompt = "hidden").bindConfig(settings())
-        val switched = hidden.preview(edited, second.id).commit(edited, hidden)
+        val switched = hidden.preview(SettingsCatalog(edited), second.id).commit(SettingsCatalog(edited), hidden)
         assertEquals("hidden", switched.customSystemPrompt)
         assertEquals(false, switched.config?.overrides?.systemPrompt)
         assertNull(switched.activeCustomSystemPrompt)
-        assertEquals("hidden", switched.withCustomPrompt(edited, "hidden").activeCustomSystemPrompt)
+        assertEquals("hidden", switched.withCustomPrompt(SettingsCatalog(edited), "hidden").activeCustomSystemPrompt)
     }
 
     @Test
@@ -206,6 +208,7 @@ class ConversationConfigTest {
             val scope = LocalTurnScope(s.localResources(chat), chat)
             val compiler = PromptCompiler(scope.run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) }, null, null, TurnAttachments(
                 scope.binding.target.capabilities, render = { _, _, _, _ -> error("no documents") }, ocr = { error("no images") },
+                mediaRevision = AppRequestMeter.files::mediaRevision,
             ))
             val request = compiler.compile(ContextProjection(ContextHistory(chat)), scope.binding.params(), null)
             assertEquals(0.3f, request.params.temperature)
@@ -215,7 +218,7 @@ class ConversationConfigTest {
             assertEquals(original.reasoningLevel, request.params.reasoningLevel)
             return request.messages.first().toText()
         }
-        val manual = draft().withCustomPrompt(s, "mine {{model_name}}")
+        val manual = draft().withCustomPrompt(SettingsCatalog(s), "mine {{model_name}}")
         val inherited = draft().let { it.copy(config = it.config!!.copy(acp = AcpConfig())) }
         val hidden = conversation(original).copy(customSystemPrompt = "archived").bindConfig(s)
         for ((chat, outcome) in listOf(
@@ -223,10 +226,10 @@ class ConversationConfigTest {
             inherited to PresetPreview.Prompt.USE_TEMPLATE,
             hidden to PresetPreview.Prompt.KEEP_INACTIVE,
         )) {
-            val plan = chat.preview(s, next.id)
+            val plan = chat.preview(SettingsCatalog(s), next.id)
             assertEquals(outcome, plan.prompt)
-            assertTrue(runCatching { plan.commit(s, chat.withCustomPrompt(s, "changed")) }.isFailure)
-            val switched = plan.commit(s, chat)
+            assertTrue(runCatching { plan.commit(SettingsCatalog(s), chat.withCustomPrompt(SettingsCatalog(s), "changed")) }.isFailure)
+            val switched = plan.commit(SettingsCatalog(s), chat)
             assertEquals(chat.messageNodes, switched.messageNodes)
             assertEquals(chat.folderId, switched.folderId)
             assertEquals(chat.contextState, switched.contextState)
@@ -241,13 +244,13 @@ class ConversationConfigTest {
             if (chat === hidden) {
                 assertEquals("archived", switched.customSystemPrompt)
                 assertEquals("template Second", LocalTurnScope(s.localResources(switched), switched).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) })
-                val enabled = switched.withCustomPrompt(s, "archived")
+                val enabled = switched.withCustomPrompt(SettingsCatalog(s), "archived")
                 assertEquals("archived", LocalTurnScope(s.localResources(enabled), enabled).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) })
             } else {
                 val expected = if (chat === manual) "mine Model B" else "template Second"
                 assertEquals("$expected\n\nproject", input(switched))
-                assertEquals("template Second\n\nproject", input(switched.withCustomPrompt(s, null)))
-                assertEquals(expected, input(switched.withSupplementalPrompt(s, null)))
+                assertEquals("template Second\n\nproject", input(switched.withCustomPrompt(SettingsCatalog(s), null)))
+                assertEquals(expected, input(switched.withSupplementalPrompt(SettingsCatalog(s), null)))
             }
         }
     }
@@ -264,10 +267,10 @@ class ConversationConfigTest {
             val fixed = legacy.copy(customHeaders = emptyList(), enableMemory = memory, enableRecentChatsReference = history)
             val s = before.copy(assistants = listOf(fixed, other))
             fun apply(chat: Conversation, preset: Assistant, expectMemory: Boolean, expectHistory: Boolean) {
-                val plan = chat.preview(s, preset.id)
+                val plan = chat.preview(SettingsCatalog(s), preset.id)
                 assertEquals(expectMemory, plan.impact.memoryAuthorized)
                 assertEquals(expectHistory, plan.impact.historyAuthorized)
-                val updated = plan.commit(s, chat)
+                val updated = plan.commit(SettingsCatalog(s), chat)
                 val scope = LocalTurnScope(s.localResources(updated), updated)
                 val exposed = updated.options(s.localOptions(updated), true, ToolEnvironment()).exposed
                 assertEquals(expectMemory, scope.memoryId != null)
@@ -295,17 +298,17 @@ class ConversationConfigTest {
         val chat = native.newConversation(Uuid.random(), assistant.id, null)
         assertNull(chat.config?.overrides?.web)
         assertNull(chat.config?.overrides?.builtIn)
-        val stale = chat.preview(native, target.id)
+        val stale = chat.preview(SettingsCatalog(native), target.id)
         assertEquals(SearchMode.BUILT_IN, stale.search)
-        assertTrue(runCatching { stale.commit(external, chat) }.isFailure)
+        assertTrue(runCatching { stale.commit(SettingsCatalog(external), chat) }.isFailure)
         val missing = external.copy(searchServices = emptyList())
-        assertTrue(runCatching { chat.preview(external, target.id).commit(missing, chat) }.isFailure)
+        assertTrue(runCatching { chat.preview(SettingsCatalog(external), target.id).commit(SettingsCatalog(missing), chat) }.isFailure)
         for ((s, expected) in listOf(native to SearchMode.BUILT_IN, external to SearchMode.EXTERNAL,
             settingsFor(SearchDefault.OFF) to SearchMode.OFF, missing to SearchMode.EXTERNAL)) {
-            val plan = chat.preview(s, target.id)
+            val plan = chat.preview(SettingsCatalog(s), target.id)
             assertEquals(expected, plan.search)
             assertEquals(s === missing, plan.searchUnavailable != null)
-            val applied = plan.commit(s, chat)
+            val applied = plan.commit(SettingsCatalog(s), chat)
             assertSearchRequest(s, applied, if (s === missing) SearchMode.OFF else expected, plan.searchUnavailable)
         }
     }
@@ -315,7 +318,7 @@ class ConversationConfigTest {
         val options = chat.options(s.localOptions(chat), true, ToolEnvironment())
         assertEquals(unavailable, options.exposed.searchUnavailable)
         val tools = options.searchTools(resources).toList()
-        val turn = ChatTurnContext(s.retryPolicy(), chat, null, LocalTurnScope(resources, chat), { true }, tools, options)
+        val turn = ChatTurnContext(s.retryPolicy(), chat, null, LocalTurnScope(resources, chat), { true }, tools, options, meter = AppRequestMeter)
         val params = turn.chatParams(turn.tools)
         assertEquals(expected == SearchMode.BUILT_IN, BuiltInTools.Search in params.builtInTools)
         assertEquals(expected == SearchMode.EXTERNAL, params.tools.any { it.name == "search_web" })
@@ -337,14 +340,14 @@ class ConversationConfigTest {
             val draft = s.newConversation(Uuid.random(), preset.id, null)
             assertNull(s.localTarget(draft))
             assertEquals(preset.enableWebSearch, draft.config!!.web)
-            val repaired = draft.choose(s, select)
+            val repaired = draft.choose(SettingsCatalog(s), select)
             assertEquals(owner.id, s.localTarget(repaired)?.setting?.id)
             assertSearchRequest(s, repaired, expected)
 
-            val manual = draft.choose(s, ConversationAction.Search(false, true)).choose(s, select)
+            val manual = draft.choose(SettingsCatalog(s), ConversationAction.Search(false, true)).choose(SettingsCatalog(s), select)
             assertSearchRequest(s, manual, SearchMode.BUILT_IN)
-            assertSearchRequest(s, manual.choose(s, Choice.Restore(Choice.Field.SEARCH)), expected)
-            assertSearchRequest(s, draft.choose(s, select.copy(web = false, builtIn = false)), SearchMode.OFF)
+            assertSearchRequest(s, manual.choose(SettingsCatalog(s), Choice.Restore(Choice.Field.SEARCH)), expected)
+            assertSearchRequest(s, draft.choose(SettingsCatalog(s), select.copy(web = false, builtIn = false)), SearchMode.OFF)
         }
     }
 
@@ -356,10 +359,10 @@ class ConversationConfigTest {
         val draft = s.newConversation(Uuid.random(), assistant.id, null)
         val changed = s.copy(providers = listOf(owner.copy(models = listOf(entry.copy(searchDefault = SearchDefault.EXTERNAL)))))
         val select = ConversationAction.Configure(modelId = entry.id)
-        assertSearchRequest(changed, draft.choose(changed, select), SearchMode.OFF)
-        val manual = draft.choose(s, ConversationAction.Search(false, true)).choose(changed, select)
+        assertSearchRequest(changed, draft.choose(SettingsCatalog(changed), select), SearchMode.OFF)
+        val manual = draft.choose(SettingsCatalog(s), ConversationAction.Search(false, true)).choose(SettingsCatalog(changed), select)
         assertSearchRequest(changed, manual, SearchMode.BUILT_IN)
-        assertSearchRequest(changed, manual.choose(changed, Choice.Restore(Choice.Field.SEARCH)), SearchMode.OFF)
+        assertSearchRequest(changed, manual.choose(SettingsCatalog(changed), Choice.Restore(Choice.Field.SEARCH)), SearchMode.OFF)
     }
 
     @Test
@@ -414,7 +417,7 @@ class ConversationConfigTest {
         assertNull(loaded.dataScopeId)
         assertNull(settings().localTarget(loaded, true))
         assertEquals(emptyList<LocalToolOption>(), loaded.config?.localTools)
-        val repair = loaded.choose(settings(), ConversationAction.Configure(modelB.id))
+        val repair = loaded.choose(SettingsCatalog(settings()), ConversationAction.Configure(modelB.id))
         val reopened = conversationEntityToConversation(row.copy(config = JsonInstant.encodeToString(repair.config),
             originalConfig = repair.originalConfigForStorage()), messages).bindConfig(settings())
         assertEquals(modelB.id, reopened.config?.modelId)
@@ -422,8 +425,8 @@ class ConversationConfigTest {
         assertNull(settings().localTarget(reopened))
         assertEquals(raw, reopened.originalConfigForStorage())
         assertNull(reopened.dataScopeId)
-        assertEquals(repair.rebind(settings(), assistant).config, reopened.rebind(settings(), assistant).config)
-        assertEquals(modelB.id, reopened.rebind(settings(), assistant).config?.modelId)
+        assertEquals(repair.rebind(SettingsCatalog(settings()), assistant.projectPreset(settings())).config, reopened.rebind(SettingsCatalog(settings()), assistant.projectPreset(settings())).config)
+        assertEquals(modelB.id, reopened.rebind(SettingsCatalog(settings()), assistant.projectPreset(settings())).config?.modelId)
     }
 
     @Test
@@ -431,22 +434,22 @@ class ConversationConfigTest {
         val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(
             modelA.copy(abilities = listOf(ModelAbility.TOOL)), modelB,
         ))))
-        val chat = conversation().bindConfig(s).choose(s, ConversationAction.Configure(reasoning = ReasoningLevel.LOW))
-            .choose(s, ConversationAction.Search(true, false))
+        val chat = conversation().bindConfig(s).choose(SettingsCatalog(s), ConversationAction.Configure(reasoning = ReasoningLevel.LOW))
+            .choose(SettingsCatalog(s), ConversationAction.Search(true, false))
         val role = assistant.copy(systemPrompt = "current", localTools = listOf(LocalToolOption.Clipboard))
         val latest = s.copy(assistants = listOf(role))
         val scope = LocalTurnScope(latest.localResources(chat), chat)
         val tools = chat.options(latest.localOptions(chat), false, ToolEnvironment()).searchTools(latest.localResources(chat)).toList()
-        val turn = ChatTurnContext(latest.retryPolicy(), chat, compiler = null, scope = scope, bindingIsCurrent = { true }, tools = tools)
+        val turn = ChatTurnContext(latest.retryPolicy(), chat, compiler = null, scope = scope, bindingIsCurrent = { true }, tools = tools, meter = AppRequestMeter)
         val params = turn.chatParams(turn.tools)
         assertEquals(assistant.systemPrompt, turn.role.systemPrompt)
         assertEquals(assistant.localTools, scope.choices.localTools)
         assertTrue(params.tools.any { it.name == "search_web" })
         assertFalse(BuiltInTools.Search in params.builtInTools)
         assertEquals(ReasoningLevel.LOW, params.reasoningLevel)
-        val changed = chat.choose(s, ConversationAction.Configure(reasoning = ReasoningLevel.HIGH))
+        val changed = chat.choose(SettingsCatalog(s), ConversationAction.Configure(reasoning = ReasoningLevel.HIGH))
         assertTrue(scope.searchCurrent(latest.localResources(chat = chat), changed))
-        assertFalse(scope.searchCurrent(latest.localResources(chat = chat), changed.choose(s, ConversationAction.Search(false, null))))
+        assertFalse(scope.searchCurrent(latest.localResources(chat = chat), changed.choose(SettingsCatalog(s), ConversationAction.Search(false, null))))
         assertTrue(scope.isCurrent(latest.copy(assistants = emptyList()).localResources(chat), chat))
         assertEquals(ReasoningLevel.LOW, turn.chatParams(tools).reasoningLevel)
         val options = changed.options(s.localOptions(changed), false, me.rerere.rikkahub.service.ToolEnvironment())
@@ -529,11 +532,11 @@ class ConversationConfigTest {
         val s = settings(assistant.copy(enableWebSearch = false))
         val loaded = conversation().copy(config = config).bindConfig(s)
         assertEquals(SearchMode.EXTERNAL, loaded.config?.searchMode)
-        val changed = loaded.choose(s, ConversationAction.Configure(modelB.id))
+        val changed = loaded.choose(SettingsCatalog(s), ConversationAction.Configure(modelB.id))
         assertEquals(SearchMode.EXTERNAL, changed.config?.searchMode)
-        val combined = changed.choose(s, ConversationAction.Configure(modelA.id, web = true))
+        val combined = changed.choose(SettingsCatalog(s), ConversationAction.Configure(modelA.id, web = true))
         assertEquals(SearchMode.EXTERNAL, combined.config?.searchMode)
-        assertEquals(SearchMode.BUILT_IN, combined.choose(s, Choice.Restore(Choice.Field.SEARCH)).config?.searchMode)
+        assertEquals(SearchMode.BUILT_IN, combined.choose(SettingsCatalog(s), Choice.Restore(Choice.Field.SEARCH)).config?.searchMode)
         assertEquals(modelA, s.getChatModelOf(combined))
     }
 
@@ -565,19 +568,19 @@ class ConversationConfigTest {
         val b = Assistant(localTools = listOf(LocalToolOption.TimeInfo, LocalToolOption.Clipboard, LocalToolOption.Subagents(modelB.id)))
         val settings = settings(a).copy(assistants = listOf(a, b))
         val chat = settings.newConversation(Uuid.random(), null, null)
-            .choose(settings, Choice.Local(LocalToolOption.TimeInfo, false))
-            .choose(settings, Choice.Local(LocalToolOption.AskUser, false))
-            .choose(settings, Choice.Target(null))
-            .choose(settings, Choice.Skill("skill", true))
-            .choose(settings, ConversationAction.Configure(modelB.id, ReasoningLevel.LOW))
-            .choose(settings, Choice.Shield(HostAccess.SHELL, workspace))
-        val plan = chat.preview(settings, b.id)
-        assertTrue(runCatching { plan.commit(settings, chat.copy(title = "other")) }.isFailure)
+            .choose(SettingsCatalog(settings), Choice.Local(LocalToolOption.TimeInfo, false))
+            .choose(SettingsCatalog(settings), Choice.Local(LocalToolOption.AskUser, false))
+            .choose(SettingsCatalog(settings), Choice.Target(null))
+            .choose(SettingsCatalog(settings), Choice.Skill("skill", true))
+            .choose(SettingsCatalog(settings), ConversationAction.Configure(modelB.id, ReasoningLevel.LOW))
+            .choose(SettingsCatalog(settings), Choice.Shield(HostAccess.SHELL, workspace))
+        val plan = chat.preview(SettingsCatalog(settings), b.id)
+        assertTrue(runCatching { plan.commit(SettingsCatalog(settings), chat.copy(title = "other")) }.isFailure)
         val changedSource = settings.copy(assistants = listOf(a.copy(name = "edited"), b))
         val changedTarget = settings.copy(assistants = listOf(a, b.copy(systemPrompt = "edited")))
-        assertTrue(runCatching { plan.commit(changedSource, chat) }.isFailure)
-        assertTrue(runCatching { plan.commit(changedTarget, chat) }.isFailure)
-        val switched = plan.commit(settings, chat)
+        assertTrue(runCatching { plan.commit(SettingsCatalog(changedSource), chat) }.isFailure)
+        assertTrue(runCatching { plan.commit(SettingsCatalog(changedTarget), chat) }.isFailure)
+        val switched = plan.commit(SettingsCatalog(settings), chat)
         assertNull(switched.dataScopeId)
         assertFalse(switched.workspaceHostAccess)
         val selectedConfig = requireNotNull(switched.config)
@@ -589,11 +592,11 @@ class ConversationConfigTest {
         val restarted = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(switched))
         assertEquals(switched.config, restarted.config)
         assertNull(restarted.dataScopeId)
-        val restored = restarted.choose(settings, Choice.Local(LocalToolOption.TimeInfo, null))
+        val restored = restarted.choose(SettingsCatalog(settings), Choice.Local(LocalToolOption.TimeInfo, null))
         assertTrue(LocalToolOption.TimeInfo in restored.config!!.localTools)
         val latest = settings(b.copy(localTools = listOf(LocalToolOption.Tts)))
         assertEquals(plan.tools, restarted.bindConfig(latest).config!!.localTools)
-        val reapplied = restarted.choose(latest, Choice.ReapplyTools)
+        val reapplied = restarted.choose(SettingsCatalog(latest), Choice.ReapplyTools)
         assertEquals(listOf(LocalToolOption.Tts), reapplied.config!!.localTools)
         assertEquals(modelB.id, reapplied.config!!.modelId)
     }
@@ -601,9 +604,9 @@ class ConversationConfigTest {
     @Test
     fun `workspace and fork revoke both shell and storage`() {
         val bound = conversation().copy(workspaceCwd = "/workspace/project").bindConfig(settings())
-            .choose(settings(), Choice.Shield(HostAccess.SHELL, workspace))
-        val sameWorkspace = bound.choose(settings(), ConversationAction.Configure(reasoning = ReasoningLevel.LOW))
-        val otherWorkspace = bound.choose(settings(), Choice.Workspace(null))
+            .choose(SettingsCatalog(settings()), Choice.Shield(HostAccess.SHELL, workspace))
+        val sameWorkspace = bound.choose(SettingsCatalog(settings()), ConversationAction.Configure(reasoning = ReasoningLevel.LOW))
+        val otherWorkspace = bound.choose(SettingsCatalog(settings()), Choice.Workspace(null))
         assertEquals("/workspace/project", sameWorkspace.workspaceCwd)
         assertTrue(sameWorkspace.workspaceHostAccess)
         assertNull(otherWorkspace.workspaceCwd)
@@ -632,7 +635,7 @@ class ConversationConfigTest {
         val first = initial.newConversation(Uuid.random(), null, null).bindConfig(initial)
         val second = initial.newConversation(Uuid.random(), null, null).bindConfig(initial)
         val draft = initial.newConversation(Uuid.random(), null, null)
-        val edited = draft.choose(initial, Choice.Local(LocalToolOption.TimeInfo, false))
+        val edited = draft.choose(SettingsCatalog(initial), Choice.Local(LocalToolOption.TimeInfo, false))
         val sent = edited.bindConfig(initial)
         assertEquals(emptyList<LocalToolOption>(), initial.getAssistantOf(sent).localTools)
         assertEquals(assistant.localTools, initial.getAssistantOf(first).localTools)
@@ -641,7 +644,7 @@ class ConversationConfigTest {
         assertEquals(assistant.id, deleted.getAssistantOf(sent).id)
         val persisted = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(sent))
         assertEquals(assistant.conversationRole(), LocalTurnScope(deleted.localResources(persisted), persisted).binding.role)
-        val recovered = persisted.preview(deleted, deleted.assistants.single().id).commit(deleted, persisted)
+        val recovered = persisted.preview(SettingsCatalog(deleted), deleted.assistants.single().id).commit(SettingsCatalog(deleted), persisted)
         assertNull(recovered.dataScopeId)
         assertEquals(emptyList<LocalToolOption>(), recovered.config?.localTools)
         assertEquals("", deleted.getAssistantOf(first).systemPrompt)
@@ -658,7 +661,7 @@ class ConversationConfigTest {
         val loaded = conversationEntityToConversation(row, listOf(node)).bindConfig(after)
         assertNull(loaded.config!!.modelId)
         assertFalse(loaded.options(after.localOptions(loaded), true, ToolEnvironment()).canGenerate)
-        val switched = loaded.preview(after, remaining.id).commit(after, loaded)
+        val switched = loaded.preview(SettingsCatalog(after), remaining.id).commit(SettingsCatalog(after), loaded)
         val restarted = conversationEntityToConversation(row.copy(assistantId = switched.assistantId.toString(),
             dataScopeId = switched.dataScopeId?.toString(), config = JsonInstant.encodeToString(switched.config)), listOf(node)).bindConfig(after)
         assertEquals("{}", restarted.originalConfigForStorage())
@@ -678,7 +681,7 @@ class ConversationConfigTest {
             name = "demo", tools = listOf(McpTool(name = "a"), McpTool(name = "b")),
         ))
         val s = settings(preset).copy(mcpServers = listOf(server))
-        val chat = conversation(preset).bindConfig(s).choose(s, Choice.Shield(HostAccess.SHELL, workspace))
+        val chat = conversation(preset).bindConfig(s).choose(SettingsCatalog(s), Choice.Shield(HostAccess.SHELL, workspace))
         val scope = LocalTurnScope(s.localResources(chat), chat)
         var active = chat
         val dispatched = mutableListOf<String>()
@@ -690,7 +693,7 @@ class ConversationConfigTest {
         val clock = tool("clock", LocalToolOption.TimeInfo)
         val input = JsonObject(emptyMap())
         assertEquals(Requirement.Allow, clipboard.approvalPolicy?.invoke(input))
-        active = chat.choose(s, Choice.Local(LocalToolOption.Clipboard, false))
+        active = chat.choose(SettingsCatalog(s), Choice.Local(LocalToolOption.Clipboard, false))
         assertTrue(chat.revocations(active).isEmpty())
         assertTrue(runCatching { clipboard.execute(input) }.isFailure)
         assertTrue(clipboard.approvalPolicy?.invoke(input) is Requirement.Reject)
@@ -702,18 +705,18 @@ class ConversationConfigTest {
         ))))
         assertFalse(scope.serverCurrent(changed.localResources(active), active, mcpServer, "a"))
         assertTrue(scope.serverCurrent(changed.localResources(active), active, mcpServer, "b"))
-        assertEquals(setOf(Revocation.DIAGNOSTICS), chat.revocations(active.choose(s, Choice.Local(LocalToolOption.SessionDiagnostics, false))))
-        assertEquals(setOf(Revocation.SHELL), chat.revocations(active.choose(s, Choice.Shield(HostAccess.PROBE, workspace))))
-        assertEquals(setOf(Revocation.WORKSPACE), chat.revocations(active.choose(s, Choice.Workspace(null))))
+        assertEquals(setOf(Revocation.DIAGNOSTICS), chat.revocations(active.choose(SettingsCatalog(s), Choice.Local(LocalToolOption.SessionDiagnostics, false))))
+        assertEquals(setOf(Revocation.SHELL), chat.revocations(active.choose(SettingsCatalog(s), Choice.Shield(HostAccess.PROBE, workspace))))
+        assertEquals(setOf(Revocation.WORKSPACE), chat.revocations(active.choose(SettingsCatalog(s), Choice.Workspace(null))))
     }
 
     @Test fun `only the shell choice exposes command execution and revocation prevents dispatch`() = runTest {
         val model = modelA.copy(abilities = listOf(ModelAbility.TOOL))
         val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
-        val chat = conversation().bindConfig(s).choose(s, Choice.Target(null))
+        val chat = conversation().bindConfig(s).choose(SettingsCatalog(s), Choice.Target(null))
         var ready = true
         fun access(mode: HostAccess): me.rerere.rikkahub.service.Exposure {
-            val chosen = chat.choose(s, Choice.Shield(mode, workspace))
+            val chosen = chat.choose(SettingsCatalog(s), Choice.Shield(mode, workspace))
             val env = ToolEnvironment(workspaceReady = true, localWorkspace = true, hostSupported = true, hostReady = ready)
             return chosen.options(s.localOptions(chosen), false, env).exposed
         }
@@ -749,8 +752,8 @@ class ConversationConfigTest {
         val s = settings().copy(providers = listOf(google), searchServices = listOf(me.rerere.search.SearchServiceOptions.BingLocalOptions()),
             mcpServers = listOf(McpServerConfig.StreamableHTTPServer(id = mcpServer,
                 commonOptions = McpCommonOptions(name = "valid", tools = listOf(McpTool(name = "test"))))))
-        val chat = conversation().bindConfig(s).choose(s, Choice.Local(LocalToolOption.PhoneUse, true))
-            .choose(s, Choice.Target(null)).choose(s, Choice.Shield(HostAccess.SHELL, workspace))
+        val chat = conversation().bindConfig(s).choose(SettingsCatalog(s), Choice.Local(LocalToolOption.PhoneUse, true))
+            .choose(SettingsCatalog(s), Choice.Target(null)).choose(SettingsCatalog(s), Choice.Shield(HostAccess.SHELL, workspace))
         val env = ToolEnvironment(workspaceReady = true, localWorkspace = true, hostSupported = true,
             hostReady = true, rootAvailable = false, connectedServers = setOf(mcpServer))
         val available = chat.options(s.localOptions(chat), false, env)
@@ -798,7 +801,7 @@ class ConversationConfigTest {
         val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(
             modelA, modelB.copy(abilities = listOf(ModelAbility.TOOL)),
         ))))
-        val chat = conversation().bindConfig(s).choose(s, ConversationAction.Configure(modelB.id, ReasoningLevel.LOW))
+        val chat = conversation().bindConfig(s).choose(SettingsCatalog(s), ConversationAction.Configure(modelB.id, ReasoningLevel.LOW))
         val selected = s.consolidationModel(chat)
         assertEquals(modelB.id, selected?.first?.model?.id)
         assertEquals(ReasoningLevel.LOW, selected?.second)

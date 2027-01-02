@@ -27,7 +27,7 @@ class DatabaseConversationStore(
     private val archiveState: (Uuid, Uuid?) -> LiveArchiveState,
     private val deleteUpload: suspend (File) -> Boolean,
     private val copyUpload: (String) -> String,
-) : ConversationStore {
+) : ConversationRecords, ConversationDirectory by conversationRepo {
     private val referenceCleanupStore = PendingReferenceCleanupStore(
         storageFile = PendingReferenceCleanupStore.defaultFile(context.noBackupFilesDir),
         json = JsonInstant,
@@ -71,10 +71,10 @@ class DatabaseConversationStore(
 
     // RikkaHubApp owns the single cold-start sweep (before file inventory). Ordinary
     // conversation maintenance must never inherit every deferred upload in the journal.
-    suspend fun reconcilePendingReferenceCleanups(): Boolean =
+    override suspend fun reconcilePendingReferenceCleanups(): Boolean =
         referenceCleanupStore.reconcile(referenceCleanupEnv)
 
-    fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
+    override fun cleanupUnreferencedAttachmentUrls(candidates: Set<String>) {
         if (candidates.isEmpty()) return
         appScope.launch(Dispatchers.IO) { releaseAttachments(candidates) }
     }
@@ -90,7 +90,7 @@ class DatabaseConversationStore(
         referenceCleanupStore.reconcile(referenceCleanupEnv, uploads = candidates)
     }
 
-    suspend fun releaseUnreferencedAttachmentUrl(url: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun releaseUnreferencedAttachmentUrl(url: String): Boolean = withContext(Dispatchers.IO) {
         val file = resolveManagedUploadFile(referenceCleanupEnv.uploadsDir, url) ?: return@withContext false
         releaseAttachments(setOf(url))
         !file.exists()
@@ -149,7 +149,7 @@ class DatabaseConversationStore(
         }
     }
 
-    suspend fun insertFork(source: Conversation, build: (Set<String>, (String) -> String) -> Conversation): Conversation {
+    override suspend fun insertFork(source: Conversation, build: (Set<String>, (String) -> String) -> Conversation): Conversation {
         val copiedUploadUrls = LinkedHashSet<String>()
         var forkId: Uuid? = null
         try {
@@ -171,7 +171,7 @@ class DatabaseConversationStore(
         }
     }
 
-    suspend fun deleteRecord(conversationId: Uuid, previous: Conversation?, pendingUrls: Set<String>): Set<String> {
+    override suspend fun deleteRecord(conversationId: Uuid, previous: Conversation?, pendingUrls: Set<String>): Set<String> {
         val stored = conversationRepo.getConversationById(conversationId)
         val candidateUrls = stored?.attachmentUrls().orEmpty() +
             previous?.attachmentUrls().orEmpty() +
@@ -190,7 +190,7 @@ class DatabaseConversationStore(
         return candidateUrls
     }
 
-    suspend fun afterDeletion(id: Uuid, candidates: Set<String>) {
+    override suspend fun afterDeletion(id: Uuid, candidates: Set<String>) {
         referenceCleanupStore.reconcile(referenceCleanupEnv, scopeConversationId = id, uploads = candidates)
     }
 }
