@@ -4,7 +4,6 @@ import me.rerere.rikkahub.data.ai.AuxiliaryRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -17,6 +16,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertSame
 import org.junit.Test
 import java.io.IOException
@@ -30,7 +30,8 @@ class PostTurnCoordinatorTest {
         initial: Conversation,
     ) : PostTurnHost {
         val store = FakeConversationStore(initial)
-        val session = ConversationSession(initial.id, Conversation.ofId(initial.id), scope, store, {})
+        val sessions = ConversationSessionManager(scope, store, { Conversation.ofId(it) }, { _, _ -> })
+        val session = sessions.acquire(initial.id)
         var settings = Settings(enableAutoTitle = true, enableSuggestion = true)
 
         var titleRequests = 0
@@ -57,39 +58,13 @@ class PostTurnCoordinatorTest {
                 }
             }
 
-        val launchedJobs = mutableListOf<Job>()
 
         private fun request() = AuxiliaryRequest(null, "", settings.fastModelReasoningLevel) { null }
         override suspend fun titleRequest(force: Boolean) = request().takeIf { force || settings.enableAutoTitle }
         override suspend fun suggestionRequest() = request().takeIf { settings.enableSuggestion }
         override suspend fun translationRequest() = request()
 
-        override fun launchWithSession(
-            conversationId: Uuid,
-            block: suspend (ConversationSession) -> Unit,
-        ): Job = scope.launch {
-            assertEquals(session.id, conversationId)
-            block(session)
-        }.also { launchedJobs += it }
-
-        override suspend fun <T> withSession(
-            conversationId: Uuid,
-            block: suspend (ConversationSession) -> T,
-        ): T {
-            assertEquals(session.id, conversationId)
-            return block(session)
-        }
-
-        override suspend fun <T> withLoadedSession(
-            conversationId: Uuid,
-            block: suspend (ConversationSession) -> T,
-        ): T {
-            assertEquals(session.id, conversationId)
-            ensureInitialized(session)
-            return block(session)
-        }
-
-        override suspend fun ensureInitialized(session: ConversationSession) {
+        suspend fun ensureInitialized(session: ConversationSession) {
             session.initialize(load = { store.persisted })
         }
 
@@ -145,6 +120,35 @@ class PostTurnCoordinatorTest {
     }
 
     @Test
+    fun `same session rejects a late automatic title and suggestions for a replaced answer`() = runTest {
+        val initial = Conversation.ofId(Uuid.random(), messages = listOf(
+            MessageNode.of(UIMessage.user("question")), MessageNode.of(UIMessage.assistant("first")),
+        ))
+        val host = Harness(this, initial)
+        host.ensureInitialized(host.session)
+        val post = PostTurnCoordinator(this, host, host.sessions, host::ensureInitialized, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val title = CompletableDeferred<String>()
+        val suggestions = CompletableDeferred<List<String>?>()
+        host.onRequestTitle = { _, _ -> title.await() }
+        host.onRequestSuggestions = { _, _ -> suggestions.await() }
+        post.onTurnCompleted(initial.id, false, host.session.committed.value, null)
+        testScheduler.runCurrent()
+        assertEquals(1, host.titleRequests)
+        assertEquals(1, host.suggestionRequests)
+        host.session.setTitle("manual") { host.persistTitle(initial.id, it) }
+        title.complete("stale")
+        testScheduler.runCurrent()
+        assertEquals("manual", host.session.committed.value.title)
+        assertEquals(listOf("manual"), host.persistedTitles)
+        host.session.update { it.copy(messageNodes = it.messageNodes + MessageNode.of(UIMessage.user("next"))) }
+        suggestions.complete(listOf("stale"))
+        testScheduler.runCurrent()
+        assertTrue(host.session.committed.value.chatSuggestions.isEmpty())
+        assertTrue(host.persistedSuggestions.isEmpty())
+        assertTrue(host.store.writes.isEmpty())
+    }
+
+    @Test
     fun `onTurnCompleted updates column metadata without flushing concurrent streaming preview`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val userMsg = UIMessage.user("Hello")
@@ -155,7 +159,7 @@ class PostTurnCoordinatorTest {
         )
         val harness = Harness(this, initial)
         harness.ensureInitialized(harness.session)
-        val coordinator = PostTurnCoordinator(this, harness, ioDispatcher = dispatcher)
+        val coordinator = PostTurnCoordinator(this, harness, harness.sessions, harness::ensureInitialized, ioDispatcher = dispatcher)
 
         val titleGate = CompletableDeferred<String>()
         val suggestionGate = CompletableDeferred<List<String>?>()
@@ -182,7 +186,7 @@ class PostTurnCoordinatorTest {
 
         titleGate.complete("Auto Title")
         suggestionGate.complete(listOf("Next Q1", "Next Q2"))
-        harness.launchedJobs.forEach { it.join() }
+        testScheduler.runCurrent()
 
         assertEquals(listOf("Auto Title"), harness.persistedTitles)
         assertEquals(listOf(listOf("Next Q1", "Next Q2")), harness.persistedSuggestions)
@@ -201,7 +205,7 @@ class PostTurnCoordinatorTest {
             messages = listOf(MessageNode.of(UIMessage.user("Question"))),
         )
         val harness = Harness(this, initial)
-        val coordinator = PostTurnCoordinator(this, harness, ioDispatcher = dispatcher)
+        val coordinator = PostTurnCoordinator(this, harness, harness.sessions, harness::ensureInitialized, ioDispatcher = dispatcher)
 
         harness.settings = Settings(enableAutoTitle = false)
         coordinator.generateTitle(initial.id, force = false)
@@ -245,7 +249,7 @@ class PostTurnCoordinatorTest {
             messages = listOf(MessageNode.of(assistantMsg)),
         )
         val harness = Harness(this, initial)
-        val coordinator = PostTurnCoordinator(this, harness, ioDispatcher = dispatcher)
+        val coordinator = PostTurnCoordinator(this, harness, harness.sessions, harness::ensureInitialized, ioDispatcher = dispatcher)
 
         coordinator.translateMessage(initial.id, assistantMsg, Locale.SIMPLIFIED_CHINESE).join()
         assertEquals(

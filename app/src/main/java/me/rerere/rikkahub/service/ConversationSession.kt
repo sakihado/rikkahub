@@ -943,16 +943,24 @@ class ConversationSession(
     internal suspend fun setTitle(
         title: String,
         expectedIncarnation: Int = incarnation,
+        source: Conversation? = null,
         persist: suspend (String) -> Unit,
-    ) = updateMetadata(expectedIncarnation, { it.copy(title = title) }, { persist(it.title) }) { saved ->
+    ) = updateMetadata(expectedIncarnation, { current ->
+        current.takeIf { source == null || it.title == source.title && it.messageNodes == source.messageNodes }
+            ?.copy(title = title)
+    }, { persist(it.title) }) { saved ->
         copy(title = saved.title)
     }
 
     internal suspend fun setSuggestions(
         suggestions: List<String>,
         expectedIncarnation: Int = incarnation,
+        source: Conversation? = null,
         persist: suspend (List<String>) -> Unit,
-    ) = updateMetadata(expectedIncarnation, { it.copy(chatSuggestions = suggestions) }, { persist(it.chatSuggestions) }) { saved ->
+    ) = updateMetadata(expectedIncarnation, { current ->
+        current.takeIf { source == null || it.messageNodes == source.messageNodes }
+            ?.copy(chatSuggestions = suggestions)
+    }, { persist(it.chatSuggestions) }) { saved ->
         copy(chatSuggestions = saved.chatSuggestions)
     }
 
@@ -972,12 +980,13 @@ class ConversationSession(
      * In particular, retrying a failed assignment can leave the live value unchanged. */
     private suspend fun updateMetadata(
         expectedIncarnation: Int,
-        transform: (Conversation) -> Conversation,
+        transform: (Conversation) -> Conversation?,
         persist: suspend (Conversation) -> Unit,
         savedColumns: Conversation.(Conversation) -> Conversation,
     ): Boolean = writeMutex.withLock {
         if (incarnation != expectedIncarnation || deleted) return@withLock false
-        val updated = update(transform)
+        // Recheck the destination atomically with publication, after waiting behind other writes.
+        val updated = tryUpdate(transform) ?: return@withLock false
         if (!existsInDatabase) return@withLock true // retainDraft writes the first complete snapshot.
         withContext(NonCancellable) {
             persist(updated)

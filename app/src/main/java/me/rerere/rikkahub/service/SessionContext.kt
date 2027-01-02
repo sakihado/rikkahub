@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.service
 
-import android.app.Application
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -12,7 +11,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
@@ -61,7 +59,6 @@ import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
 import me.rerere.rikkahub.data.ai.dataAccess
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
-import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.partRef
 import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.data.ai.localTarget
@@ -305,7 +302,8 @@ internal suspend fun ConversationSession.commitContext(
  * and restoration, tool history trimming, checkpoint revision, and policy updates).
  */
 internal class ConversationContextController(
-    private val context: Application,
+    private val host: GenerationHost,
+    private val reader: (Uuid, () -> List<me.rerere.ai.ui.UIMessage>) -> ConversationHistoryReader,
     private val settingsStore: SettingsStore,
     private val requestFactory: ChatRequestFactory,
     private val diagnostics: ChatDiagnostics,
@@ -331,7 +329,7 @@ internal class ConversationContextController(
         range: HandoffRange? = null,
     ) {
         synchronized(session) {
-            check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
+            check(session.getJob() == null) { host.text(ChatText.CompressBlockedGenerating) }
             launchCompressionJob(
                 session = session,
                 additionalPrompt = additionalPrompt,
@@ -361,7 +359,7 @@ internal class ConversationContextController(
         debugRequestId: String?,
     ): MaintenancePreview = withContext(Dispatchers.Default) {
         val start = System.nanoTime()
-        check(session.getJob() == null) { context.getString(R.string.chat_page_compress_blocked_generating) }
+        check(session.getJob() == null) { host.text(ChatText.CompressBlockedGenerating) }
         val settings = settingsStore.awaitLoaded()
         val chat = session.committed.value
         val inputs = settings.compressionInputs(chat)
@@ -411,7 +409,7 @@ internal class ConversationContextController(
         attachmentsOnly: Boolean = false,
     ) = withContext(Dispatchers.Default) {
         val start = System.nanoTime()
-        check(!session.isGenerating) { context.getString(R.string.chat_trim_history_blocked_generating) }
+        check(!session.isGenerating) { host.text(ChatText.ChatTrimHistoryBlockedGenerating) }
         val settings = settingsStore.awaitLoaded()
         val conversation = session.committed.value
         val history = ContextHistory(conversation, settings.dataAccess(conversation))
@@ -422,7 +420,7 @@ internal class ConversationContextController(
             target?.setting, keepRecentMessages, model = model, attachmentsOnly = attachmentsOnly,
             params = target.replayParams(conversation) ?: TextGenerationParams(model), meter = meter)
         check(plan.candidate !== history) {
-            context.getString(if (attachmentsOnly) R.string.chat_compact_attachments_nothing else R.string.chat_trim_history_nothing)
+            host.text(if (attachmentsOnly) ChatText.ChatCompactAttachmentsNothing else ChatText.ChatTrimHistoryNothing)
         }
         val next = ContextManager(target?.setting, meter = meter) { _, _ -> error("Trim cannot call a model") }.applyManual(plan, start)
         session.commitContext(history, next.state, requireIdle = true) {
@@ -449,7 +447,7 @@ internal class ConversationContextController(
             if (command.action == ContextAction.READ) {
                 val resolved = history.resolve(command)
                 require(command.index >= 0)
-                val reader = ConversationHistoryReader(ToolOutputStore(context), session.id) { history.branch }
+                val reader = reader(session.id) { history.branch }
                 val page = reader.read(partRef(resolved.messageId, resolved.index), command.offset)
                 return@withContext ContextResponse(
                     page.content,
@@ -516,7 +514,7 @@ internal class ConversationContextController(
         var tracking = false
         val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
         val job = launchCompressingJob(session.id) {
-            session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+            session.processingStatus.value = host.text(ChatText.Compressing)
             try {
                 val turn = (inputs ?: settingsStore.awaitLoaded().compressionInputs(approved)).compressionContext(
                     approved,

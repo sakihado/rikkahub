@@ -197,11 +197,11 @@ val appModule = module {
     single { me.rerere.rikkahub.data.files.AttachmentCopies() }
     single {
         ChatService(
+            host = me.rerere.rikkahub.service.AndroidGenerationHost(get(), get()),
             copies = get(),
             favorites = get(),
             context = get(),
             appScope = get(),
-            appEventBus = get(),
             settingsStore = get(),
             conversationRepo = get(),
             requestFactory = get(),

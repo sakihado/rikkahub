@@ -100,6 +100,23 @@ class ConversationSessionManager(
         onSessionRemoved(removed.id)
     }
 
+    /** The slot is installed before the lazy job starts. Only its owner may acquire a lease. */
+    internal fun generationJob(
+        id: Uuid,
+        keepAlive: Boolean,
+        activity: SessionActivity,
+        host: GenerationHost,
+        block: suspend () -> Unit,
+    ) = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        val execution = if (keepAlive) get(id)?.executionIdFor(checkNotNull(coroutineContext[Job])) else null
+        val lease = execution?.let { host.acquire(id, it, activity) }
+        try {
+            block()
+        } finally {
+            lease?.close()
+        }
+    }
+
     fun cleanup() {
         val removed = synchronized(lock) {
             snapshot().also { sessions.value = emptyMap() }

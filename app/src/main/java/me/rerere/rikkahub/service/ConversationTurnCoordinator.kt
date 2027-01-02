@@ -2,7 +2,6 @@ package me.rerere.rikkahub.service
 
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.originalRows
-import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.regenerateScope
 import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.HistoryInput
@@ -20,13 +19,6 @@ import me.rerere.rikkahub.data.ai.chatInputs
 import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.data.ai.PendingTurnStart
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
-import android.app.Application
-import android.util.Log
-import androidx.annotation.StringRes
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -42,16 +34,12 @@ import me.rerere.rikkahub.data.ai.requireChatTarget
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.common.android.Logging
-import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.systemPromptSource
 import me.rerere.rikkahub.data.datastore.FirstChatModel
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.event.AppEvent
-import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.approvalTarget
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
@@ -60,11 +48,10 @@ import me.rerere.rikkahub.service.acp.AcpException
 import me.rerere.rikkahub.service.acp.AcpFailure
 import me.rerere.rikkahub.service.acp.AcpTurnHost
 
-private const val TAG = "ChatService"
+private val logger = java.util.logging.Logger.getLogger("ChatService")
 
 internal class ConversationTurnCoordinator(
-    private val context: Application,
-    private val appEventBus: AppEventBus,
+    private val host: GenerationHost,
     private val settingsStore: SettingsStore,
     private val requestFactory: ChatRequestFactory,
     private val sessionManager: ConversationSessionManager,
@@ -237,9 +224,9 @@ internal class ConversationTurnCoordinator(
                 }
 
                 queued.reply?.completeWith(runCatching {
-                    check(result !is TurnOutcome.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
+                    check(result !is TurnOutcome.Failed) { host.text(ChatText.VoiceGenerationFailed) }
                     check(result !is TurnOutcome.AwaitingApproval) {
-                        context.getString(R.string.chat_page_voice_tool_approval)
+                        host.text(ChatText.VoiceToolApproval)
                     }
                     session.committed.value.messageNodes.filter { it.selectedId !in previousIds }
                         .flatMap { it.selectedCandidate?.originalRows() ?: listOf(it.currentMessage) }
@@ -267,7 +254,7 @@ internal class ConversationTurnCoordinator(
                 refreshDiagnostics(session, "error")
                 queued.reply?.completeExceptionally(e)
                 e.printStackTrace()
-                reportFailure(session, e, R.string.error_title_send_message)
+                reportFailure(session, e, ChatText.SendMessage)
             }
         }
         job.invokeOnCompletion { cause ->
@@ -306,23 +293,23 @@ internal class ConversationTurnCoordinator(
                 if (session.committed.value.driver() == TurnDriver.CLIENT) runTurn(session)
                 emitGenerationDone(conversationId)
             } catch (e: ConversationRejected.Missing) {
-                Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
+                logger.warning("sendQueuedNotices: conversation $conversationId not found, dropping notices")
                 session.inbox.takeNotices()
             } catch (e: Exception) {
-                reportFailure(session, e, R.string.error_title_generation)
+                reportFailure(session, e, ChatText.Generation)
             }
         }
         return job
     }
 
     // 发送、重新生成和审批失败时报告错误并暂停队列，排队的消息等用户处理完再继续
-    suspend fun reportFailure(session: ConversationSession, error: Exception, @StringRes title: Int) {
+    suspend fun reportFailure(session: ConversationSession, error: Exception, title: ChatText) {
         if (error is CancellationException) throw error
         session.inbox.pause()
         session.executionIdFor(checkNotNull(kotlinx.coroutines.currentCoroutineContext()[Job]))?.let { owner ->
             session.recordFailure(owner, ExecutionFailure.Operation)
         }
-        addError(error, session.id, context.getString(title), ExecutionFailure.Operation)
+        addError(error, session.id, host.text(title), ExecutionFailure.Operation)
     }
 
     /** 重新生成用户消息时去掉它之后的节点再回复；重新生成助手消息时在它的节点上新开一个分支 */
@@ -344,7 +331,7 @@ internal class ConversationTurnCoordinator(
                 addError(
                     IllegalStateException("原提问已删除或当前消息无法重新生成"),
                     conversationId,
-                    context.getString(R.string.error_title_regenerate_message),
+                    host.text(ChatText.RegenerateMessage),
                     null,
                 )
             },
@@ -355,7 +342,7 @@ internal class ConversationTurnCoordinator(
                 runTurn(targetSession, regenerateNodeId = nodeId, diagnostic = diagnostic, confirmed = confirmed)
             },
             onDone = { emitGenerationDone(conversationId) },
-            onError = { reportFailure(session, it, R.string.error_title_regenerate_message) },
+            onError = { reportFailure(session, it, ChatText.RegenerateMessage) },
         )
     }
 
@@ -370,7 +357,7 @@ internal class ConversationTurnCoordinator(
                     runTurn(session, breakpoint = target, claim = claim, diagnostic = diagnostic)
                     emitGenerationDone(conversationId)
                 } catch (e: Exception) {
-                    reportFailure(session, e, R.string.error_title_generation)
+                    reportFailure(session, e, ChatText.Generation)
                 }
             }.also { trackGeneration(it, debugRequestId) }
         }
@@ -424,7 +411,7 @@ internal class ConversationTurnCoordinator(
                     receipt.complete(handled)
                     if (handled) emitGenerationDone(conversationId)
                 } catch (e: Exception) {
-                    reportFailure(session, e, R.string.error_title_tool_approval)
+                    reportFailure(session, e, ChatText.ToolApproval)
                 }
             }
             job.invokeOnCompletion { receipt.complete(false) }
@@ -474,35 +461,29 @@ internal class ConversationTurnCoordinator(
                 }
 
                 override fun onPreview(turnId: String, message: UIMessage, senderName: String) {
-                    appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, message, senderName))
+                    host.preview(conversationId, message, senderName)
                 }
 
                 override fun onRetrying(turnId: String, attempt: RetryAttempt) {
                     diagnostics.record(conversationId, "agent", "retrying", turnId, debugRequestId)
-                    logRetry(attempt)
-                    session.processingStatus.value = retryStatus(attempt)
+                    session.processingStatus.value = host.retryStatus(attempt)
                 }
 
                 override fun onBackendReturned(turnId: String, reason: AgentFinishReason) {
-                    Log.i(TAG, "runTurn: finished ($reason)")
+                    logger.info("runTurn: finished ($reason)")
                     diagnostics.record(conversationId, phase = "agent_returned", kind = reason.debugStage(), turn = turnId, requestId = debugRequestId)
                 }
 
                 override suspend fun onGenerationSaved(turnId: String, finished: Conversation, senderName: String) {
                     diagnostics.record(conversationId, "storage", "generation_saved", turnId, debugRequestId)
                     refreshDiagnostics(session, "saved")
-                    appEventBus.emit(
-                        AppEvent.ChatGenerationEnded(
-                            conversationId = conversationId,
-                            senderName = senderName,
-                            contentPreview = finished.messageNodes.lastOrNull { it.currentMessage.id == session.replyMessageId.value }
-                                ?.currentMessage?.toText()?.take(50)?.trim().orEmpty(),
-                        )
-                    )
+                    val preview = finished.messageNodes.lastOrNull { it.currentMessage.id == session.replyMessageId.value }
+                        ?.currentMessage?.toText()?.take(50)?.trim().orEmpty()
+                    host.saved(conversationId, senderName, preview)
                 }
 
                 override fun onGenerationAborted(turnId: String, senderName: String) {
-                    appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+                    host.aborted(conversationId, senderName)
                 }
 
                 override fun onAuxiliaryFailure(turnId: String, operation: String, error: Exception) {
@@ -531,8 +512,8 @@ internal class ConversationTurnCoordinator(
                             is OutOfMemoryError -> {
                                 diagnostics.record(conversationId, outcome.stage, "request_failed", turnId, debugRequestId, error = error)
                                 diagnostics.progress(debugRequestId, outcome.stage, DebugExecution.FAILED, error = error)
-                                Log.e(TAG, "runTurn: out of memory", error)
-                                Logging.log(TAG, "runTurn: $error")
+                                logger.log(java.util.logging.Level.SEVERE, "runTurn: out of memory", error)
+                                host.recordFailure(error)
                                 addError(
                                     IllegalStateException(
                                         "Out of memory while building the request. The conversation likely contains too many " +
@@ -540,7 +521,7 @@ internal class ConversationTurnCoordinator(
                                         error,
                                     ),
                                     conversationId,
-                                    context.getString(R.string.error_title_generation),
+                                    host.text(ChatText.Generation),
                                     outcome.terminal(turnId),
                                 )
                             }
@@ -552,11 +533,10 @@ internal class ConversationTurnCoordinator(
                                 addError(
                                     error,
                                     conversationId,
-                                    context.getString(R.string.error_title_generation),
+                                    host.text(ChatText.Generation),
                                     outcome.terminal(turnId),
                                 )
-                                Logging.log(TAG, "runTurn: $error")
-                                Logging.log(TAG, error.stackTraceToString())
+                                host.recordFailure(error)
                             }
                         }
                     }
@@ -597,7 +577,7 @@ internal class ConversationTurnCoordinator(
                 session.confirmFirstSend(conversation.assistantId)
             }
             val maintenance = SessionContext(
-                session.contextPort(), turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
+                session.contextPort(), turn, requestFactory::generateCompressionSummary, host.text(ChatText.Compressing),
                 journal = diagnostics.contextJournal::open,
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
@@ -622,7 +602,7 @@ internal class ConversationTurnCoordinator(
             )
             refreshDiagnostics(session, "context_ready")
             val senderName = if (inputs.useRoleName) {
-                turn.role.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
+                turn.role.name.ifEmpty { host.text(ChatText.AssistantPageDefaultAssistant) }
             } else {
                 turn.model.displayName
             }
@@ -662,36 +642,15 @@ internal class ConversationTurnCoordinator(
     private fun warnIfToolsUnavailable(turn: ChatTurnContext, conversationId: Uuid) {
         if (turn.options?.warnUnsupportedTools == true) {
             addError(
-                IllegalStateException(context.getString(R.string.tools_warning)),
+                IllegalStateException(host.text(ChatText.ToolsWarning)),
                 conversationId,
-                context.getString(R.string.error_title_tool_unavailable),
+                host.text(ChatText.ToolUnavailable),
                 null,
             )
         }
     }
 
-    private fun logRetry(attempt: RetryAttempt) {
-        Log.w(
-            TAG,
-            "Provider connection failed, retrying in ${attempt.delay} (${attempt.retry}/${attempt.maxRetries})",
-            attempt.cause,
-        )
-    }
 
-    private fun retryStatus(attempt: RetryAttempt): String {
-        val reason = when (attempt.cause) {
-            is UnknownHostException -> R.string.chat_generation_network_unknown_host
-            is SocketTimeoutException -> R.string.chat_generation_network_timeout
-            is ConnectException, is NoRouteToHostException -> R.string.chat_generation_network_unreachable
-            else -> R.string.chat_generation_network_disconnected
-        }
-        return context.getString(
-            R.string.chat_generation_network_retrying,
-            context.getString(reason),
-            attempt.retry,
-            attempt.maxRetries,
-        )
-    }
 }
 
 internal fun Conversation.appendNotices(notices: List<UIMessagePart.Notice>): Conversation = when {

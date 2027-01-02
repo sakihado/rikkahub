@@ -351,6 +351,20 @@ class CollaborationServiceTest {
 
     private var grantHost: suspend (Uuid) -> Unit = { error("unexpected permission request") }
 
+    @Test fun `no device privilege still allows a regular workspace read and reply`() = fixture {
+        service.perform(a, Choice.Workspace(localId))
+        grantHost = { error("no device privilege") }
+        assertTrue(runCatching { service.perform(a, Choice.Shield(HostAccess.SHELL, localId)) }.isFailure)
+        assertEquals(HostAccess.OFF, chat(a).hostAccess)
+        product.writeText("unprivileged evidence")
+        script = { _, n -> if (n == 1) inspect else null }
+        send()
+        assertEquals(listOf(a to "unprivileged evidence"), reads)
+        assertEquals("alpha-final-result", chat(a).currentMessages.last().toText())
+        assertEquals(HostAccess.OFF, db.repo.getConversationById(a)?.hostAccess)
+        assertTrue(turns("alpha").none { "android_shell" in it.tools })
+    }
+
     @Test fun `delayed device grant cannot authorize another workspace`() = fixture {
         val first = Uuid.random()
         val second = Uuid.random()
@@ -408,7 +422,7 @@ class CollaborationServiceTest {
                     val transport = transport()
                     val usage = usageStorage(usageDao, scope)
                     drafts = ChatDraftManager(dir.resolve("drafts"), scope)
-                    service = ChatService(app, scope, AppEventBus(), store, db.repo,
+                    service = ChatService(app, scope, AndroidGenerationHost(app, AppEventBus()), store, db.repo,
                         ChatRequestFactory(transport::getProviderByType, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,

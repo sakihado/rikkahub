@@ -46,7 +46,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.AppScope
-import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.subagent.SourceSelection
 import me.rerere.rikkahub.data.ai.subagent.SourceLine
 import me.rerere.rikkahub.data.ai.subagent.readPreview
@@ -60,7 +59,6 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
-import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.QueuedInput
@@ -78,7 +76,7 @@ import me.rerere.rikkahub.hostshell.ShellApprovalStore
 internal class ChatService(
     private val context: Application,
     private val appScope: AppScope,
-    private val appEventBus: AppEventBus,
+    private val host: GenerationHost,
     private val settingsStore: SettingsStore,
     private val conversationRepo: ConversationRepository,
     private val requestFactory: ChatRequestFactory,
@@ -164,6 +162,8 @@ internal class ChatService(
 
     private val postTurnCoordinator = PostTurnCoordinator(
         scope = appScope,
+        sessions = sessionManager,
+        initialize = ::ensureInitialized,
         host = ServicePostTurnHost(
             context = context,
             settingsStore = settingsStore,
@@ -171,15 +171,16 @@ internal class ChatService(
             metaGenerator = metaGenerator,
             translationHandler = translationHandler,
             memoryConsolidationScheduler = memoryConsolidationScheduler,
-            sessionManager = sessionManager,
-            ensureSessionInitialized = ::ensureInitialized,
-            onLoadedSession = { id, block -> withLoadedSession(id, block = block) },
             addError = { err, convId, title, solution -> addError(err, convId, title, solution) },
         ),
     )
 
+    private fun historyReader(id: Uuid, messages: () -> List<UIMessage>) =
+        ConversationHistoryReader(ToolOutputStore(context), id, messages)
+
     private val contextController = ConversationContextController(
-        context = context,
+        reader = ::historyReader,
+        host = host,
         settingsStore = settingsStore,
         requestFactory = requestFactory,
         diagnostics = diagnostics,
@@ -188,7 +189,7 @@ internal class ChatService(
         },
         onRefreshDiagnostics = ::refreshDiagnostics,
         onCompressionError = { id, error ->
-            addError(error, id, title = context.getString(R.string.error_title_compress_conversation))
+            addError(error, id, title = host.text(ChatText.CompressConversation))
         },
     )
 
@@ -222,14 +223,13 @@ internal class ChatService(
                     confirmed = committed, pendingStart = pendingStart)
                 _generationDoneFlow.emit(session.id)
             } catch (error: Exception) {
-                turnCoordinator.reportFailure(session, error, R.string.error_title_generation)
+                turnCoordinator.reportFailure(session, error, ChatText.Generation)
             }
         },
     )
 
     private val turnCoordinator: ConversationTurnCoordinator = ConversationTurnCoordinator(
-        context = context,
-        appEventBus = appEventBus,
+        host = host,
         settingsStore = settingsStore,
         requestFactory = requestFactory,
         sessionManager = sessionManager,
@@ -307,7 +307,7 @@ internal class ChatService(
         // 停止自行暂停；删除或首发前撤回单项交付也不是生成故障。不能在这里误停后续收件。
         if (cause != null && cause !is CancellationException) session.inbox.pause()
         if (session.committed.value.isAwaitingToolApproval) {
-            session.inbox.failReplyWaiters(context.getString(R.string.chat_page_voice_tool_approval))
+            session.inbox.failReplyWaiters(host.text(ChatText.VoiceToolApproval))
         }
         appScope.launch {
             dispatchInbox(session.id)
@@ -397,7 +397,7 @@ internal class ChatService(
                 conversationId: Uuid,
                 messages: () -> List<UIMessage>,
             ): ConversationHistoryReader =
-                ConversationHistoryReader(ToolOutputStore(context), conversationId, messages)
+                historyReader(conversationId, messages)
 
             override suspend fun writeWorkspaceDebugFile(
                 workspaceId: String,
@@ -417,7 +417,7 @@ internal class ChatService(
             }
 
             override suspend fun reportObserverApprovalFailure(session: ConversationSession, error: Exception) {
-                turnCoordinator.reportFailure(session, error, R.string.error_title_tool_approval)
+                turnCoordinator.reportFailure(session, error, ChatText.ToolApproval)
             }
 
             override fun stopTargetJobs(target: ConversationSession): List<Job> = target.stop()
@@ -529,25 +529,7 @@ internal class ChatService(
         activity: SessionActivity = SessionActivity.Generating,
         block: suspend () -> Unit,
     ): Job {
-        if (!keepAliveInBackground) return appScope.launch(start = CoroutineStart.LAZY) { block() }
-
-        return appScope.launch(start = CoroutineStart.LAZY) {
-            val generationId = sessionManager.get(conversationId)?.executionIdFor(checkNotNull(coroutineContext[Job]))
-                ?: return@launch block()
-            val foregroundStarted = ChatGenerationForegroundService.acquire(
-                context = context,
-                generationId = generationId,
-                conversationId = conversationId,
-                activity = activity,
-            )
-            try {
-                block()
-            } finally {
-                if (foregroundStarted) {
-                    ChatGenerationForegroundService.release(context, generationId)
-                }
-            }
-        }
+        return sessionManager.generationJob(conversationId, keepAliveInBackground, activity, host, block)
     }
 
     override suspend fun initialize(conversationId: Uuid, assistantId: Uuid?, projectId: Uuid?) {
@@ -811,12 +793,12 @@ internal class ChatService(
         val session = sessionManager.getOrCreate(conversationId)
         val reply = CompletableDeferred<String?>()
         synchronized(session) {
-            check(text.isNotBlank()) { context.getString(R.string.chat_page_voice_empty) }
+            check(text.isNotBlank()) { host.text(ChatText.VoiceEmpty) }
             check(!session.inbox.state.value.paused || session.inbox.state.value.messages.isEmpty()) {
-                context.getString(R.string.chat_page_voice_resume_queue)
+                host.text(ChatText.VoiceResumeQueue)
             }
             check(!session.committed.value.isAwaitingToolApproval) {
-                context.getString(R.string.chat_page_voice_tools_before_resume)
+                host.text(ChatText.VoiceToolsBeforeResume)
             }
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
             session.inbox.enqueue(listOf(UIMessagePart.Text(text)), reply = reply, submittedGrant = submittedGrant)
@@ -962,7 +944,7 @@ internal class ChatService(
         withLoadedSession(conversationId) { session ->
             session.update { latest ->
                 check(!session.isGenerating) {
-                    context.getString(R.string.chat_message_signature_blocked_generating)
+                    host.text(ChatText.ChatMessageSignatureBlockedGenerating)
                 }
                 latest.withGoogleThoughtSignaturesIgnored(messageId, ignored)
             }
