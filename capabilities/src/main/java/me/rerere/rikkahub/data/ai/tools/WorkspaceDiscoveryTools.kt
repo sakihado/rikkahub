@@ -37,7 +37,7 @@ private data class SearchArgs(
     fun request() = WorkspaceDiscovery(path, true, name, limit, query, ignoreCase)
 }
 
-internal fun workspaceDiscoveryTools(
+fun workspaceDiscoveryTools(
     confirmRead: Boolean,
     discover: suspend (WorkspaceDiscovery) -> DiscoveryPage,
 ): List<Tool> {

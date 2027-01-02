@@ -33,17 +33,34 @@ internal fun WorkspaceEntity.sourceRef(): String {
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(identity).toByteArray()).toHexString()
 }
 
+/** Host captures a specific local view. A delegate never gets its row, credentials or shell. */
+internal class ChildWorkspace(
+    val id: String,
+    val root: String,
+    val createdAt: Long,
+    val mounts: String,
+    val confirmRead: Boolean,
+    val source: String,
+    val open: (() -> Boolean) -> ChildFiles,
+)
+
+internal fun WorkspaceEntity.childWorkspace(open: (() -> Boolean) -> ChildFiles): ChildWorkspace? {
+    if (type != WorkspaceType.LOCAL.name || shellStatus != WorkspaceShellStatus.READY.name) return null
+    return ChildWorkspace(id, root, createdAt, storageMounts,
+        resolveWorkspaceToolApproval("workspace_read_file", toolApprovalOverrides()), sourceRef(), open)
+}
+
 /** Keep endpoint and local paths out of persisted messages. No headers, API keys or account tokens. */
 internal fun LocalExecutionTarget.bindingId(
     conversation: Conversation,
-    workspace: WorkspaceEntity?,
+    workspace: ChildWorkspace?,
     search: SearchServiceOptions?,
     boundWorkspace: kotlin.uuid.Uuid? = conversation.config?.workspaceId,
 ): String {
     val fields = mutableListOf(
         "delegate-v2", conversation.id.toString(), conversation.assistantId.toString(), routeKey(),
         workspace?.id, workspace?.root,
-        workspace?.createdAt?.toString(), workspace?.storageMounts, workspace?.let { resolveWorkspaceToolApproval("workspace_read_file", it.toolApprovalOverrides()).toString() },
+        workspace?.createdAt?.toString(), workspace?.mounts, workspace?.confirmRead?.toString(),
         conversation.workspaceCwd, search?.let { JsonInstant.encodeToString(it) },
     )
     // Membership is not authority. Bind the creation snapshot, even when the worker has no file tools.
@@ -59,8 +76,7 @@ internal suspend fun bindDelegation(
     resources: LocalResources,
     conversation: Conversation,
     parentTools: List<Tool>,
-    loadWorkspace: suspend (String) -> WorkspaceEntity?,
-    openFiles: (WorkspaceEntity, () -> Boolean) -> ChildFiles,
+    loadWorkspace: suspend (String) -> ChildWorkspace?,
     live: LiveTurn,
     scope: LocalTurnScope = LocalTurnScope(resources, conversation),
     requestMeter: RequestMeter = AppRequestMeter,
@@ -72,8 +88,7 @@ internal suspend fun bindDelegation(
     val names = parentTools.filter { it.isReadOnly }.mapTo(mutableSetOf()) { it.name }
     val fileAccess = canCall && names.containsAll(listOf("workspace_read_file", "workspace_list_files", "workspace_search"))
     val workspace = if (fileAccess) choices.workspaceId?.let { loadWorkspace(it.toString()) }?.takeIf {
-        it.id == choices.workspaceId.toString() && it.type == WorkspaceType.LOCAL.name &&
-            it.shellStatus == WorkspaceShellStatus.READY.name
+        it.id == choices.workspaceId.toString()
     } else null
     val search = if (canCall && choices.web && "search_web" in names) resources.search?.takeIf {
         it is SearchServiceOptions.BingLocalOptions || it is SearchServiceOptions.TavilyOptions
@@ -87,7 +102,7 @@ internal suspend fun bindDelegation(
         return latest.child?.requestKey == target.requestKey
     }
     fun workspaceCurrent() = live().let { (s, c) -> scope.isCurrent(s, c) }
-    val files = workspace?.let { openFiles(it) { current() && workspaceCurrent() } }
+    val files = workspace?.open?.invoke { current() && workspaceCurrent() }
     val searchTool = search?.let { parentTools.singleOrNull { it.name == "search_web" && it.isReadOnly && it.delegation == null } }
     val access = ChildAccess(files, searchTool, profileCurrent = { task ->
         when {
@@ -96,7 +111,7 @@ internal suspend fun bindDelegation(
             else -> true
         }
     }, isCurrent = ::current)
-    return SubagentRuntime(target, provider(target.setting), access, meter = requestMeter).delegateTool(binding, workspace?.sourceRef())
+    return SubagentRuntime(target, provider(target.setting), access, meter = requestMeter).delegateTool(binding, workspace?.source)
 }
 
 internal fun WorkspaceRepository.childFiles(expected: WorkspaceEntity, cwd: String?, current: () -> Boolean) = ChildFiles(

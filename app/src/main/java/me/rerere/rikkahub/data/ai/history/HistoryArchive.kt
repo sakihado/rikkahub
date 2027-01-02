@@ -18,7 +18,6 @@ import me.rerere.rikkahub.data.ai.tools.local.ANDROID_SHELL_TOOL_NAME
 import me.rerere.rikkahub.hostshell.HostShellResult
 import me.rerere.rikkahub.utils.JsonInstant
 
-internal const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
 private const val SHELL_INLINE_STDOUT_CHARS = 16 * 1024
 private const val SHELL_STDERR_PREVIEW_CHARS = 1024

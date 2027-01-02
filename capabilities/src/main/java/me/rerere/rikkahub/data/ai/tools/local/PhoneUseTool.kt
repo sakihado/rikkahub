@@ -88,7 +88,7 @@ fun phoneUseActionOf(input: String): String? = runCatching {
  * [saveScreenshot] 把 JPEG 存成聊天文件并返回地址；[isSelfInForeground] 判断本应用是否在前台，单测里替换。
  * [isCheckedInSystem] 是系统无障碍设置里有没有勾选，用来区分「没开」和「开了但被系统停掉」。
  */
-internal fun buildPhoneUseTool(
+fun buildPhoneUseTool(
     ownPackageName: String,
     manager: PhoneUseManager,
     saveScreenshot: (ByteArray) -> String,

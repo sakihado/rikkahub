@@ -416,9 +416,9 @@ private fun SkillCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!skill.compatibility.isNullOrBlank()) {
+                skill.compatibility?.takeIf { it.isNotBlank() }?.let {
                     Text(
-                        text = skill.compatibility,
+                        text = it,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.tertiary,
                     )

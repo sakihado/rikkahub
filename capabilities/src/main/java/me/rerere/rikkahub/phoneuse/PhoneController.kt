@@ -1,13 +1,8 @@
 package me.rerere.rikkahub.phoneuse
 
-import android.content.ComponentName
-import android.content.Context
-import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import me.rerere.rikkahub.BuildConfig
-import me.rerere.rikkahub.data.datastore.Settings
 
 /** 屏幕上一个可以操作或带文字的元素，[index] 在下一次 [PhoneController.captureScreen] 之前有效，坐标是屏幕像素 */
 data class PhoneElement(
@@ -75,38 +70,10 @@ interface PhoneController {
 }
 
 /**
- * 后台悬浮窗是否真的能显示：开关打开并且有悬浮窗权限。
- * Phone Use 要求它开着，用户才看得到 AI 在做什么、随时能停。
- */
-fun isFloatingChatWindowOn(context: Context, settings: Settings): Boolean =
-    settings.displaySetting.enableFloatingChatWindow && android.provider.Settings.canDrawOverlays(context)
-
-// 服务类只在 github 渠道里，这里按名字找
-private const val PHONE_USE_SERVICE_CLASS = "me.rerere.rikkahub.phoneuse.PhoneUseAccessibilityService"
-
-/**
- * 系统无障碍设置里是否勾选了 Phone Use。勾选了不代表服务在运行：
- * ColorOS 等系统在最近任务里划掉应用后会停掉服务，设置里却仍显示开启，也不会再自动绑定，只能让用户关掉重开。
- */
-fun isPhoneUseCheckedInSystem(context: Context): Boolean {
-    val enabled = android.provider.Settings.Secure.getString(
-        context.contentResolver,
-        android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-    ) ?: return false
-    val target = ComponentName(context.packageName, PHONE_USE_SERVICE_CLASS)
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == target }
-}
-
-/**
  * 管理当前活跃的 [PhoneController]。
  * 当设备具备 Sui / Shizuku / Root 权限时，[rootController] 始终优先于无障碍服务，避免用户开启系统无障碍。
  */
 class PhoneUseManager {
-    companion object {
-        val isSupported: Boolean
-            get() = !BuildConfig.IS_PLAY_STORE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-    }
-
     private var rootController: PhoneController? = null
     private var accessibilityController: PhoneController? = null
 

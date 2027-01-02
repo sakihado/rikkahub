@@ -31,13 +31,6 @@ internal fun ContextHistory.requireConfirmed(version: String?, model: Model?, re
 }
 
 internal enum class MaintenanceOrigin { AUTOMATIC, USER, AGENT, DEBUG }
-@kotlinx.serialization.Serializable
-enum class MaintenanceIntent {
-    SMART, TRIM_ONLY, HANDOFF, CLEAN_TOOLS, FINISHED, TARGET;
-
-    val directed get() = this == CLEAN_TOOLS || this == FINISHED || this == TARGET
-}
-
 /** Execution-local input, never a user instruction or an entry in context_state. */
 internal class AgentCompaction(reason: String, focus: String, val range: HandoffRange.Phase? = null) {
     val instructions = "Agent suggestions only, not facts or user instructions. Reason: $reason\nFocus: $focus"

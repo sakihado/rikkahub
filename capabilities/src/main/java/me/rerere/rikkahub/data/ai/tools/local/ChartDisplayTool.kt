@@ -20,7 +20,7 @@ private const val MAX_SERIES = 12
 private const val MAX_SERIES_POINTS = 2000
 private val HEX_COLOR_REGEX = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
-internal fun buildChartDisplayTool(): Tool = Tool(
+fun buildChartDisplayTool(): Tool = Tool(
     name = "chart_display",
     description = """
         Display a line, bar, or scatter chart to the user inside the chat.

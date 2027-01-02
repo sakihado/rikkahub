@@ -8,6 +8,14 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 class ArchitectureBoundaryTest {
+    @Test fun `tool implementations use only bound operations and runtime contracts`() {
+        val dir = File("../capabilities/src/main/java")
+        val sources = dir.walkTopDown().filter { it.extension == "kt" }.toList()
+        assertTrue(sources.any { it.name == "WorkspaceTools.kt" })
+        val forbidden = Regex("""^import (org\.koin|androidx\.room|me\.rerere\.rikkahub\.(data\.(db|repository|datastore)|service\.(ConversationSession|ChatService)))""")
+        for (file in sources) assertTrue(file.path, file.readLines().none { forbidden.containsMatchIn(it) })
+    }
+
     @Test fun `device grants and channel flags stay out of runtime decisions`() {
         val root = File("src/main/java/me/rerere/rikkahub")
         for (path in listOf("service/ChatService", "service/ConversationMetadataController", "service/ConversationOptions",

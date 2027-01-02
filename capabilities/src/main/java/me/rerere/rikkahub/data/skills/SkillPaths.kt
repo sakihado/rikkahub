@@ -2,7 +2,7 @@ package me.rerere.rikkahub.data.skills
 
 import java.io.File
 
-internal object SkillPaths {
+object SkillPaths {
     fun resolveSkillDir(skillsRoot: File, skillName: String): File? {
         if (skillName.isBlank()) return null
         if (skillName == "." || skillName == "..") return null

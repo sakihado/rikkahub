@@ -176,3 +176,5 @@ object HostQueryEvaluator {
         return result
     }
 }
+
+fun shellSingleQuote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"

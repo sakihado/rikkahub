@@ -5,7 +5,7 @@ import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.ai.history.MAX_TOOL_OUTPUT_CHARS
 
 /** Count real lines once; retain only the candidate page's end indices, not a copy of every line. */
-internal fun workspaceTextPage(path: String, text: String, offset: Int, limit: Int): String {
+fun workspaceTextPage(path: String, text: String, offset: Int, limit: Int): String {
     require(offset > 0 && limit > 0) { "offset and limit must be positive" }
     var start = 0
     var cursor = 0

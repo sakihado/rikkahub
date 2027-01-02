@@ -88,7 +88,8 @@ internal class McpOAuthCoordinator(
             val config = settingsStore.settingsFlow.value.mcpServers.find { it.id == configInput.id }
                 ?: configInput
             val oauth = config.commonOptions.oauth ?: return@withLock config
-            if (!oauth.enabled || oauth.refreshToken.isNullOrBlank()) return@withLock config
+            val refresh = oauth.refreshToken
+            if (!oauth.enabled || refresh.isNullOrBlank()) return@withLock config
 
             val expired = oauth.expiresAt > 0 &&
                 System.currentTimeMillis() >= oauth.expiresAt - TOKEN_REFRESH_LEEWAY_MS
@@ -102,7 +103,7 @@ internal class McpOAuthCoordinator(
                         tokenEndpoint = tokenEndpoint,
                         clientId = clientId,
                         clientSecret = oauth.clientSecret,
-                        refreshToken = oauth.refreshToken,
+                        refreshToken = refresh,
                         resources = listOf(McpOAuthDiscoveryClient.canonicalResource(config.serverUrl)),
                         scope = oauth.scope,
                     )

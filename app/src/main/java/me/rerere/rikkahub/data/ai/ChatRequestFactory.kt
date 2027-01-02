@@ -56,6 +56,7 @@ import me.rerere.rikkahub.data.ai.history.historyRef
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.subagent.bindDelegation
 import me.rerere.rikkahub.data.ai.subagent.childFiles
+import me.rerere.rikkahub.data.ai.subagent.childWorkspace
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.accessKey
 import me.rerere.rikkahub.data.ai.tools.isSessionTool
@@ -314,8 +315,10 @@ class ChatRequestFactory internal constructor(
                 val delegate = if (allowDelegation && options.exposed.local.any { it is LocalToolOption.Subagents }) {
                     bindDelegation(
                         resources, conversation, tools,
-                        loadWorkspace = { id -> workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey } },
-                        openFiles = { workspace, current -> workspaceRepository.childFiles(workspace, scope.cwd, current) },
+                        loadWorkspace = { id ->
+                            workspaceRepository.getById(id)?.takeIf { it.accessKey() == options.environment.workspaceKey }
+                                ?.let { workspace -> workspace.childWorkspace { workspaceRepository.childFiles(workspace, scope.cwd, it) } }
+                        },
                         live = boundLive, scope = scope,
                         requestMeter = requestMeter,
                     ) { setting ->

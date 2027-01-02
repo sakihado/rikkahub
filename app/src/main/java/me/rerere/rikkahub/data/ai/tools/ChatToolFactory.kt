@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import me.rerere.rikkahub.data.db.entity.capabilities
 import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
 import me.rerere.rikkahub.data.db.entity.sshSettings
 import me.rerere.rikkahub.data.db.entity.isSsh
@@ -90,6 +91,7 @@ internal fun buildVisualBookPageTool(context: Context) = Tool(
 
 /** Creates the complete tool set for one generation run, including approval resumption. */
 class ChatToolFactory(
+    private val files: me.rerere.rikkahub.data.files.FilesManager,
     private val context: Context,
     private val memoryRepository: MemoryRepository,
     private val conversationRepository: ConversationRepository,
@@ -190,9 +192,19 @@ class ChatToolFactory(
                 register(it, files = shell, allowed = ::allowed)
             }
         }
-        if (workspace != null) {
+        if (workspace != null) workspaceRepository.layoutOf(workspace, host)?.let { layout ->
+            val id = workspace.id
+            val operations = WorkspaceOperations(
+                size = { workspaceRepository.absoluteFileSize(id, it, host) },
+                export = { path, out -> workspaceRepository.exportAbsoluteFile(id, path, out, host) },
+                saveImage = { files.createChatFilesByByteArrays(listOf(it)).first().toString() },
+                discover = { workspaceRepository.discover(workspace, it, ::workspaceCurrent) },
+                write = { path, text, overwrite -> workspaceRepository.writeAbsoluteText(id, path, text, overwrite, host) },
+                run = { command, cwd, timeout -> workspaceRepository.executeCommand(id, command, cwd, timeout, hostAccess = host) },
+            )
             createWorkspaceTools(
-                workspace, workspaceRepository, scope.cwd, conversationId, backgroundShellManager, host,
+                id, layout, workspace.capabilities(), !workspace.isSsh(), workspace.toolApprovalOverrides(), operations,
+                scope.cwd, conversationId, backgroundShellManager, host,
                 appContext = if (workspace.isSsh()) null else context, bindingIsCurrent = ::workspaceCurrent,
             ).forEach { register(it, files = true, allowed = ::workspaceCurrent) }
         }

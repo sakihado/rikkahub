@@ -15,7 +15,7 @@ private const val REF = "\$ref"
  * [InputSchema.Obj] 不携带 `$defs`，且部分 provider（如 Gemini）不接受 `$ref`，
  * 因此在这里把文档内引用（`#/...`）内联展开，避免发出悬空引用导致整个请求被拒绝。
  */
-internal fun ToolSchema.toSchema(): InputSchema {
+fun ToolSchema.toSchema(): InputSchema {
     val properties = properties ?: JsonObject(emptyMap())
     val root = JsonObject(buildMap {
         put("type", type ?: JsonPrimitive("object"))

@@ -1,7 +1,5 @@
 package me.rerere.rikkahub.data.ai.tools
 
-import me.rerere.rikkahub.data.db.entity.capabilities
-import me.rerere.rikkahub.data.db.entity.toolApprovalOverrides
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
@@ -35,8 +33,6 @@ import me.rerere.ai.core.beforeToolEffect
 import me.rerere.ai.ui.DiffMetadata
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
-import me.rerere.rikkahub.data.files.FilesManager
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.utils.generateUnifiedDiff
@@ -44,8 +40,6 @@ import me.rerere.workspace.WorkspaceCapabilities
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
-import me.rerere.workspace.WorkspaceType
-import org.koin.java.KoinJavaComponent.getKoin
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -69,54 +63,65 @@ val WorkspaceFileWriteToolNames: Set<String> = setOf("workspace_write_file", "wo
 fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
     overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
 
-internal fun createWorkspaceTools(
-    workspace: me.rerere.rikkahub.data.db.entity.WorkspaceEntity,
-    workspaceRepository: WorkspaceRepository,
-    cwd: String? = null,
-    conversationId: Uuid? = null,
-    backgroundShellManager: BackgroundShellManager? = null,
-    hostAccess: Boolean = false,
-    appContext: Context? = null,
-    bindingIsCurrent: () -> Boolean = { true },
+/** Operations capture one workspace and filesystem view. No lookup by arbitrary ID or host grant. */
+class WorkspaceOperations(
+    val size: suspend (String) -> Long,
+    val export: suspend (String, java.io.OutputStream) -> Unit,
+    val saveImage: suspend (ByteArray) -> String,
+    val discover: suspend (me.rerere.workspace.WorkspaceDiscovery) -> me.rerere.workspace.DiscoveryPage,
+    val write: suspend (String, String, Boolean) -> WorkspaceFileEntry,
+    val run: suspend (String, String, Long) -> me.rerere.workspace.WorkspaceCommandResult,
+)
+
+fun createWorkspaceTools(
+    workspaceId: String,
+    layout: WorkspaceLayout,
+    capabilities: WorkspaceCapabilities,
+    local: Boolean,
+    approvalOverrides: Map<String, Boolean>,
+    operations: WorkspaceOperations,
+    cwd: String?,
+    conversationId: Uuid,
+    backgroundShellManager: BackgroundShellManager?,
+    hostAccess: Boolean,
+    appContext: Context?,
+    bindingIsCurrent: () -> Boolean,
 ): List<Tool> {
-    val workspaceId = workspace.id
-    val layout = workspaceRepository.layoutOf(workspace, hostAccess) ?: return emptyList()
-    val approvalOverrides = workspace.toolApprovalOverrides()
     fun needsApproval(name: String) = resolveWorkspaceToolApproval(name, approvalOverrides)
 
     // 后台命令按会话归属, 没有会话时不提供
     val background = backgroundShellManager
-        ?.takeIf { workspace.capabilities().backgroundShell }
-        ?.let { manager -> conversationId?.let { BackgroundShell(manager, it, bindingIsCurrent) } }
+        ?.takeIf { capabilities.backgroundShell }
+        ?.let { manager -> BackgroundShell(manager, conversationId, bindingIsCurrent) }
 
     val revoked = "The workspace binding or host access changed; request the tool again in the current workspace."
-    suspend fun readText(path: String) = workspaceRepository.readTextInRootfs(workspaceId, path, hostAccess)
+    suspend fun readText(path: String) = operations.readTextInRootfs(path)
     return buildList {
         add(createReadFileTool(layout, ::needsApproval, ::readText) { path ->
-            workspaceRepository.readImageInRootfs(workspaceId, path, hostAccess)
+            operations.readImageInRootfs(path)
         })
-        if (workspace.type == WorkspaceType.LOCAL.name) {
+        if (local) {
             addAll(workspaceDiscoveryTools(needsApproval("workspace_read_file")) { request ->
-                workspaceRepository.discover(workspace, request, bindingIsCurrent)
+                operations.discover(request)
             })
         }
-        if (workspace.capabilities().fileWriteTools) {
+        if (capabilities.fileWriteTools) {
             add(createWriteFileTool(layout, ::needsApproval) { path, text, overwrite ->
-                workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite, hostAccess)
+                operations.write(path, text, overwrite)
             })
             add(createEditFileTool(layout, ::needsApproval, ::readText) { path, text ->
                 // Reading and preparing a batch can suspend before the only write.
                 if (!bindingIsCurrent()) throw ToolFailure(revoked)
-                workspaceRepository.writeAbsoluteText(workspaceId, path, text, overwrite = true, hostAccess)
+                operations.write(path, text, true)
             })
         }
-        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, cwd, background, hostAccess))
+        add(createShellTool(workspaceId, layout, ::needsApproval, operations, cwd, background, hostAccess))
         if (background != null) {
             add(createShellOutputTool(background.manager, background.conversationId))
             add(createShellKillTool(background))
         }
         if (appContext != null) {
-            add(createExportFileTool(appContext, workspaceId, layout, ::needsApproval, workspaceRepository, hostAccess))
+            add(createExportFileTool(appContext, layout, ::needsApproval, operations))
         }
     }.map { tool ->
         // The layout belongs to the turn that built the tool table. Never use its host mounts
@@ -142,7 +147,7 @@ private val IMAGE_EXTENSIONS = setOf(
 private fun String.isImagePath(): Boolean =
     substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
 
-internal fun createReadFileTool(
+fun createReadFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
     readText: suspend (String) -> String,
@@ -201,7 +206,7 @@ private fun JsonObject.positiveInt(name: String, default: Int): Int {
     return (value as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: throw ToolFailure("$name must be a positive integer")
 }
 
-internal fun createWriteFileTool(
+fun createWriteFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
     writeAbsoluteText: suspend (String, String, Boolean) -> WorkspaceFileEntry,
@@ -241,10 +246,10 @@ internal fun createWriteFileTool(
     },
 )
 
-internal data class WorkspaceEdit(val oldText: String, val newText: String, val replaceAll: Boolean)
+data class WorkspaceEdit(val oldText: String, val newText: String, val replaceAll: Boolean)
 
 /** The pending card and the executor must interpret the same request, including invalid mixed forms. */
-internal fun JsonObject.workspaceEdits(): List<WorkspaceEdit> {
+fun JsonObject.workspaceEdits(): List<WorkspaceEdit> {
     fun parse(item: JsonObject, label: String): WorkspaceEdit {
         fun text(key: String): String = requireNotNull((item[key] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
             "$label$key must be a string"
@@ -268,7 +273,7 @@ internal fun JsonObject.workspaceEdits(): List<WorkspaceEdit> {
     }
 }
 
-internal fun createEditFileTool(
+fun createEditFileTool(
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
     readText: suspend (String) -> String,
@@ -373,11 +378,9 @@ internal fun createEditFileTool(
  */
 private fun createExportFileTool(
     appContext: Context,
-    workspaceId: String,
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
-    workspaceRepository: WorkspaceRepository,
-    hostAccess: Boolean,
+    operations: WorkspaceOperations,
 ) = Tool(
     name = WORKSPACE_EXPORT_FILE_TOOL_NAME,
     description = """
@@ -418,13 +421,13 @@ private fun createExportFileTool(
         } ?: false
 
         // 先校验源文件存在且为普通文件
-        val sizeBytes = workspaceRepository.absoluteFileSize(workspaceId, sourcePath, hostAccess)
+        val sizeBytes = operations.size(sourcePath)
         val exported = exportWorkspaceStreamToDownloads(
             context = appContext,
             fileName = cleanName,
             overwrite = overwrite,
         ) { outputStream ->
-            workspaceRepository.exportAbsoluteFile(workspaceId, sourcePath, outputStream, hostAccess)
+            operations.export(sourcePath, outputStream)
         }
 
         listOf(
@@ -561,7 +564,7 @@ private fun createShellTool(
     workspaceId: String,
     layout: WorkspaceLayout,
     needsApproval: (String) -> Boolean,
-    workspaceRepository: WorkspaceRepository,
+    operations: WorkspaceOperations,
     defaultCwd: String? = null,
     background: BackgroundShell? = null,
     hostAccess: Boolean = false,
@@ -655,7 +658,7 @@ private fun createShellTool(
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-            val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis, hostAccess = hostAccess)
+            val result = operations.run(command, cwd, timeoutMillis)
             buildJsonObject {
                 put("exitCode", result.exitCode)
                 put("stdout", result.stdout)
@@ -668,7 +671,7 @@ private fun createShellTool(
     },
 )
 
-internal fun createShellOutputTool(manager: BackgroundShellManager, conversationId: Uuid) = Tool(
+fun createShellOutputTool(manager: BackgroundShellManager, conversationId: Uuid) = Tool(
     name = "workspace_shell_output",
     description = """
         Read the output of a background command started by workspace_shell with run_in_background.
@@ -746,39 +749,32 @@ private fun BackgroundShellTask.toJson(extra: JsonObjectBuilder.() -> Unit = {})
 private fun kotlinx.serialization.json.JsonObject.string(name: String): String? =
     this[name]?.jsonPrimitive?.contentOrNull
 
-private suspend fun WorkspaceRepository.readTextInRootfs(
-    workspaceId: String,
+private suspend fun WorkspaceOperations.readTextInRootfs(
     path: String,
-    hostAccess: Boolean,
-): String = readRootfsBuffer(workspaceId, path, hostAccess).toString(Charsets.UTF_8.name())
+): String = readRootfsBuffer(path).toString(Charsets.UTF_8.name())
 
 /**
  * 按环境内绝对路径读入内存。路径映射交给工作区后端, 本地工作区由它统一处理
  * /workspace、bind mount 与 Rootfs 内部路径。
  */
-private suspend fun WorkspaceRepository.readRootfsBuffer(
-    workspaceId: String,
+private suspend fun WorkspaceOperations.readRootfsBuffer(
     path: String,
-    hostAccess: Boolean,
 ): ByteArrayOutputStream {
-    val size = absoluteFileSize(workspaceId, path, hostAccess)
+    val size = size(path)
     require(size <= MAX_READ_FILE_BYTES) {
         "File is too large to read: $path (${size / 1024 / 1024}MB, max ${MAX_READ_FILE_BYTES / 1024 / 1024}MB). Use shell commands like head, tail, or grep to read parts of it."
     }
-    return ByteArrayOutputStream(size.toInt()).also { exportAbsoluteFile(workspaceId, path, it, hostAccess) }
+    return ByteArrayOutputStream(size.toInt()).also { export(path, it) }
 }
 
-private suspend fun WorkspaceRepository.readImageInRootfs(
-    workspaceId: String,
+private suspend fun WorkspaceOperations.readImageInRootfs(
     path: String,
-    hostAccess: Boolean,
 ): List<UIMessagePart> {
-    val bytes = readRootfsBuffer(workspaceId, path, hostAccess).toByteArray()
+    val bytes = readRootfsBuffer(path).toByteArray()
 
-    val filesManager = getKoin().get<FilesManager>()
-    val uris = filesManager.createChatFilesByByteArrays(listOf(bytes))
+    val url = saveImage(bytes)
     return listOf(
-        UIMessagePart.Image(url = uris.first().toString()),
+        UIMessagePart.Image(url = url),
         UIMessagePart.Text(
             buildJsonObject {
                 put("path", path)
@@ -800,7 +796,7 @@ private fun workspaceFilePath(layout: WorkspaceLayout, args: JsonObject, key: St
     return normalized
 }
 
-internal fun workspaceFileApproval(
+fun workspaceFileApproval(
     layout: WorkspaceLayout,
     input: JsonElement,
     key: String = "path",

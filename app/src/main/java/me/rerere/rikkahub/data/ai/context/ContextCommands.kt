@@ -13,12 +13,6 @@ import me.rerere.rikkahub.data.model.RetainOnce
 import kotlin.uuid.Uuid
 
 @Serializable
-enum class ContextAction {
-    PIN_BODY, PIN_ALL, UNPIN_BODY, UNPIN_ALL, PIN_TOOL, UNPIN_TOOL, TRIM, NEXT, CANCEL_NEXT,
-    PREVIEW, SUMMARY, RESTORE, READ, EXCLUDE, INCLUDE,
-}
-
-@Serializable
 data class ContextCommand(
     val messageId: Uuid,
     val version: String,

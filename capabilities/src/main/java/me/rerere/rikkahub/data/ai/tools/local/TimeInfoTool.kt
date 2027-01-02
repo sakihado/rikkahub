@@ -9,7 +9,7 @@ import java.time.ZonedDateTime
 import java.time.format.TextStyle
 import java.util.Locale
 
-internal fun buildTimeInfoTool(): Tool = Tool(
+fun buildTimeInfoTool(): Tool = Tool(
     name = "get_time_info",
     isReadOnly = true,
     description = """

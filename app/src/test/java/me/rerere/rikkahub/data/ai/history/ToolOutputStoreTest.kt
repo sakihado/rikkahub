@@ -117,7 +117,7 @@ class ToolOutputStoreTest {
             truncated = true, effectiveIdentity = "fixture-shell")
         val archive = HistoryArchive(store, source)
         var executions = 0
-        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), source, archive) { _, _, _ ->
+        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), source, archive::retainShellResult) { _, _, _ ->
             executions++
             captured
         })
@@ -184,7 +184,7 @@ class ToolOutputStoreTest {
         val archive = HistoryArchive(store, conversationId)
         var stdout = "short output"
         var executions = 0
-        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), conversationId, archive) { _, _, _ ->
+        val tool = archive.wrap(buildAndroidShellTool(ShellApprovalStore(), conversationId, archive::retainShellResult) { _, _, _ ->
             executions++
             HostShellResult(0, stdout.toByteArray(), byteArrayOf())
         })

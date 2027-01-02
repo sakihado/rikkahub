@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.rikkahub.data.ai.tools.local.buildAndroidShellTool
+import me.rerere.rikkahub.hostshell.HostShellResult
+import me.rerere.rikkahub.hostshell.ShellApprovalStore
 import me.rerere.rikkahub.data.ai.localOptions
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.retryPolicy
@@ -701,6 +704,40 @@ class ConversationConfigTest {
         assertEquals(setOf(Revocation.DIAGNOSTICS), chat.revocations(active.choose(s, Choice.Local(LocalToolOption.SessionDiagnostics, false))))
         assertEquals(setOf(Revocation.SHELL), chat.revocations(active.choose(s, Choice.Shield(HostAccess.PROBE, workspace))))
         assertEquals(setOf(Revocation.WORKSPACE), chat.revocations(active.choose(s, Choice.Workspace(null))))
+    }
+
+    @Test fun `only the shell choice exposes command execution and revocation prevents dispatch`() = runTest {
+        val model = modelA.copy(abilities = listOf(ModelAbility.TOOL))
+        val s = settings().copy(providers = listOf(ProviderSetting.OpenAI(models = listOf(model))))
+        val chat = conversation().bindConfig(s).choose(s, Choice.Target(null))
+        var ready = true
+        fun access(mode: HostAccess): me.rerere.rikkahub.service.Exposure {
+            val chosen = chat.choose(s, Choice.Shield(mode, workspace))
+            val env = ToolEnvironment(workspaceReady = true, localWorkspace = true, hostSupported = true, hostReady = ready)
+            return chosen.options(s.localOptions(chosen), false, env).exposed
+        }
+        val shell = LocalToolOption.AndroidShell
+        assertFalse(access(HostAccess.OFF).host)
+        assertFalse(shell in access(HostAccess.OFF).local)
+        assertTrue(access(HostAccess.PROBE).host)
+        assertFalse(shell in access(HostAccess.PROBE).local)
+        assertTrue(shell in access(HostAccess.SHELL).local)
+        val identities = mutableListOf<Boolean>()
+        val tool = buildAndroidShellTool(ShellApprovalStore(), chat.id, { me.rerere.ai.ui.UIMessagePart.Text(it.stdout) },
+            allowed = { shell in access(HostAccess.SHELL).local }) { _, root, _ ->
+            identities.add(root)
+            HostShellResult(0, byteArrayOf(), byteArrayOf())
+        }
+        val query = kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"getprop"}""")
+        val root = kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"getprop","root":true}""")
+        assertEquals(Requirement.Allow, tool.approvalPolicy!!(query))
+        assertEquals(Requirement.Confirm, tool.approvalPolicy!!(root))
+        tool.execute(query)
+        ready = false
+        assertFalse(access(HostAccess.PROBE).host)
+        assertFalse(shell in access(HostAccess.SHELL).local)
+        assertTrue(runCatching { tool.execute(query) }.isFailure)
+        assertEquals(listOf(false), identities)
     }
 
     @Test

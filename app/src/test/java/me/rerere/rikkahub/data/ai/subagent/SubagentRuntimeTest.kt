@@ -297,8 +297,8 @@ class SubagentRuntimeTest {
         var requests = 0
         suspend fun bind(tools: List<Tool> = table, entity: WorkspaceEntity = workspace) = bindDelegation(
             resources = latest.localResources(chat), conversation = chat, parentTools = tools,
-            loadWorkspace = { id -> entity.takeIf { it.id == id } },
-            openFiles = { _, _ -> files() }, live = { latest.liveTurn(chat, checkNotNull(chat.config)) },
+            loadWorkspace = { id -> entity.takeIf { it.id == id }?.childWorkspace { files() } },
+            live = { latest.liveTurn(chat, checkNotNull(chat.config)) },
         ) { selected ->
             assertEquals(setting.id, selected.id)
             Script { messages, params ->
@@ -359,7 +359,7 @@ class SubagentRuntimeTest {
         var childRequests = 0
         suspend fun rebuild() = checkNotNull(bindDelegation(
             resources = settings.localResources(live), conversation = live, parentTools = emptyList(),
-            loadWorkspace = { error("no file grants") }, openFiles = { _, _ -> error("no file grants") },
+            loadWorkspace = { error("no file grants") },
             live = { settings.liveTurn(live, checkNotNull(original.config)) },
         ) {
             Script { messages, params ->

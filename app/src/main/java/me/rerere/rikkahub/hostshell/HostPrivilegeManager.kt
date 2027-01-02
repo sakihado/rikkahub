@@ -104,7 +104,7 @@ class HostPrivilegeManager(
 
         lifecycleObserver = { backend ->
             if (backend.isPrivileged) {
-                if (PhoneUseManager.isSupported) {
+                if (me.rerere.rikkahub.phoneuse.phoneUseSupported) {
                     phoneUseManager.attachRoot(rootPhoneControllerProvider())
                 }
                 if (pkgName != null && storageGrantedOnce.compareAndSet(false, true)) {
@@ -117,7 +117,7 @@ class HostPrivilegeManager(
                 Log.i(TAG, "Privileged host backend active ($backend)")
             } else {
                 storageGrantedOnce.set(false)
-                if (PhoneUseManager.isSupported) {
+                if (me.rerere.rikkahub.phoneuse.phoneUseSupported) {
                     phoneUseManager.detachRoot()
                 }
             }

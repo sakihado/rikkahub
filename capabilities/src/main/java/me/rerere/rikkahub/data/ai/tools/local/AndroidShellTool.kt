@@ -13,7 +13,6 @@ import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.data.ai.history.HistoryArchive
 import me.rerere.rikkahub.hostshell.HostShellResult
 import me.rerere.rikkahub.hostshell.PolicyDecision
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -22,10 +21,10 @@ import kotlin.uuid.Uuid
 
 const val ANDROID_SHELL_TOOL_NAME = "android_shell"
 
-internal fun buildAndroidShellTool(
+fun buildAndroidShellTool(
     approvalStore: ShellApprovalStore,
     conversationId: Uuid,
-    archive: HistoryArchive,
+    retain: suspend (HostShellResult) -> UIMessagePart.Text,
     allowed: () -> Boolean = { true },
     executeCommand: suspend (command: String, asRoot: Boolean, timeoutMs: Long) -> HostShellResult,
 ): Tool {
@@ -84,12 +83,12 @@ internal fun buildAndroidShellTool(
                 approvalStore.recordApproval(command, asRoot, scopeKey)
             }
 
-            listOf(archive.retainShellResult(result))
+            listOf(retain(result))
         },
     )
 }
 
-internal fun androidShellApproval(
+fun androidShellApproval(
     input: JsonElement,
     approvalStore: ShellApprovalStore,
     conversationScope: String,

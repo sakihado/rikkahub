@@ -16,6 +16,8 @@
 | 环境提醒 | 读取可用的本地指令与挂载信息 | 使用远端环境信息，不从本机带入指令、挂载提示或宿主访问 |
 | 本机文件 | 本地落点、手机目录挂载和导出各有条件 | 不假设能把远端路径当作手机上的普通文件 |
 
+`ChatToolFactory` 装配 `:tools` 时，把操作限定到这个工作区和文件视图。`WorkspaceOperations` 不提供任意按 ID 查库、换挂载或申请宿主权限的入口。子任务从已过滤的主表确认能力上限，只拿 `ChildFiles` 的受限发现和文本读；复用分页与发现实现，不传主表执行权、Shell 或图片保存。后台任务由 `BackgroundShellManager` 按会话持有，`ShellReceipt` 在启动等待线程前确定接收口，宿主只接保活与文案，不能从输出文本猜测任务归属。
+
 判定能力看 `WorkspaceType.capabilities`、`WorkspaceRepository.layoutOf` 和 `createWorkspaceTools`。**没有直接写文件工具不等于 SSH 只读**，命令能力要单独判断。不要根据「本地」或「远端」标签推断全部权限。
 
 当前普通本地请求由 `WorkspaceEnvironmentReader` 顺序查找 `/root/.agents/AGENTS.md`、`/workspace/AGENTS.md`、当前目录下的 `AGENTS.md`，相同路径去重，缺失、过大或不可读的单项跳过。不是从当前目录逐级向上扫描，也不代表外部智能体采用相同规则。

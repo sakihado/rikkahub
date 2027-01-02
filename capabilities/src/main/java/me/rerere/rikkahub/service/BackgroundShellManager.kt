@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.service
 
-import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -19,8 +18,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceBackgroundCommand
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
@@ -107,25 +104,13 @@ data class BackgroundShellLogTail(
  * 任务只保存在内存里, 进程随应用进程一起结束, 应用重启后不再存在。
  * 有命令在运行时由 [BackgroundShellForegroundService] 让进程留在前台。
  */
-class BackgroundShellManager internal constructor(
+class BackgroundShellManager(
     private val startCommand: suspend (String, String, String, String, Boolean) -> WorkspaceBackgroundCommand,
     private val acquire: (String, Uuid) -> Unit,
     private val release: (String) -> Unit,
     private val title: (BackgroundShellTask, Boolean) -> String,
     private val info: (String) -> Unit,
 ) {
-    constructor(context: Context, workspaceRepository: WorkspaceRepository) : this(
-        startCommand = workspaceRepository::startBackgroundCommand,
-        acquire = { id, chat -> BackgroundShellForegroundService.acquire(context, id, chat) },
-        release = { id -> BackgroundShellForegroundService.release(context, id) },
-        title = { task, stopped ->
-            val command = task.commandPreview()
-            if (stopped) context.getString(R.string.background_shell_notice_stopped, command)
-            else context.getString(R.string.background_shell_notice_exited, task.exitCode ?: -1, command)
-        },
-        info = { Log.i(TAG, it) },
-    )
-
     private class Handle(val command: WorkspaceBackgroundCommand, val receipt: ShellReceipt?) {
         val exited = CompletableDeferred<Unit>()
 
@@ -244,7 +229,7 @@ class BackgroundShellManager internal constructor(
     }
 
     /** Remove handles synchronously so a new role cannot read an old task during termination. */
-    internal fun detachConversation(id: Uuid, scope: kotlinx.coroutines.CoroutineScope) {
+    fun detachConversation(id: Uuid, scope: kotlinx.coroutines.CoroutineScope) {
         val removed = detach { it.conversationId == id }
         removed.forEach { handle -> scope.launch { terminate(handle) } }
     }
@@ -366,7 +351,7 @@ internal fun readTailLines(command: WorkspaceBackgroundCommand, maxBytes: Long):
 private fun readTail(command: WorkspaceBackgroundCommand): String =
     readTailLines(command, NOTICE_TAIL_BYTES).takeLast(NOTICE_TAIL_LINES).joinToString("\n")
 
-private fun BackgroundShellTask.commandPreview(): String = command.replace("\n", " ").trim().let {
+fun BackgroundShellTask.commandPreview(): String = command.replace("\n", " ").trim().let {
     if (it.length > COMMAND_PREVIEW_CHARS) it.take(COMMAND_PREVIEW_CHARS) + "…" else it
 }
 

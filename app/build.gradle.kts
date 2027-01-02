@@ -481,8 +481,7 @@ dependencies {
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
 
-    // java-diff-utils (unified diff)
-    implementation(libs.diffutils)
+    implementation(project(":tools"))
 
     // coil
     implementation(libs.coil.compose)

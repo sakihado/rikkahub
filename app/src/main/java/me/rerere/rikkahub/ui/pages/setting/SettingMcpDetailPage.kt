@@ -652,9 +652,9 @@ private fun McpToolCard(
                 }
             }
             if (expanded) {
-                if (!tool.description.isNullOrBlank()) {
+                tool.description?.takeIf { it.isNotBlank() }?.let {
                     Text(
-                        text = tool.description,
+                        text = it,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

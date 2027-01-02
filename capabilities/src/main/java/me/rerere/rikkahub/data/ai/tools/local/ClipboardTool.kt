@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
-import android.content.Context
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -11,10 +10,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.utils.readClipboardText
-import me.rerere.rikkahub.utils.writeClipboardText
 
-internal fun buildClipboardTool(context: Context): Tool = Tool(
+fun buildClipboardTool(readClipboardText: () -> String, writeClipboardText: (String) -> Unit): Tool = Tool(
     name = "clipboard_tool",
     description = """
         Read or write plain text from the device clipboard.
@@ -49,14 +46,14 @@ internal fun buildClipboardTool(context: Context): Tool = Tool(
         when (action) {
             "read" -> {
                 val payload = buildJsonObject {
-                    put("text", context.readClipboardText())
+                    put("text", readClipboardText())
                 }
                 listOf(UIMessagePart.Text(payload.toString()))
             }
 
             "write" -> {
                 val text = params["text"]?.jsonPrimitive?.contentOrNull ?: error("text is required")
-                context.writeClipboardText(text)
+                writeClipboardText(text)
                 val payload = buildJsonObject {
                     put("success", true)
                     put("text", text)

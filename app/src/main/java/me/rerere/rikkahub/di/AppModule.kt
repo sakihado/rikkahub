@@ -153,6 +153,7 @@ val appModule = module {
 
     single {
         ChatToolFactory(
+            files = get(),
             context = get(),
             memoryRepository = get(),
             conversationRepository = get(),
@@ -166,7 +167,7 @@ val appModule = module {
     }
 
     single {
-        BackgroundShellManager(
+        me.rerere.rikkahub.service.backgroundShellManager(
             context = get(),
             workspaceRepository = get(),
         )

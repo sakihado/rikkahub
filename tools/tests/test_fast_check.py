@@ -192,6 +192,12 @@ class FastCheckTest(unittest.TestCase):
         self.assert_device_preflight(args)
         self.assertTrue(all(t.startswith(":app:") for t in args if t.startswith(":")))
 
+    def test_tool_implementation_is_not_script_tooling(self):
+        self.write("capabilities/src/main/java/Device.kt")
+        result = self.run_check("pre-push")
+        self.assert_success(result)
+        self.assertIn(":tools:testDebugUnitTest", self.gradle_args())
+
     def test_storage_schema_checks_migration_and_consumers(self):
         self.write("core/storage/schemas/db/43.json")
         self.assert_success(self.run_check("pre-push"))

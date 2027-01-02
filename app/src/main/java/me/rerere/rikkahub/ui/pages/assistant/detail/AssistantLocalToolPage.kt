@@ -305,7 +305,7 @@ internal fun AssistantLocalToolContent(
                 description = R.string.assistant_page_local_tools_chart_display_desc,
             )
             // 只有 github 渠道的 Android 11 及以上才有
-            if (PhoneUseManager.isSupported) {
+            if (me.rerere.rikkahub.phoneuse.phoneUseSupported) {
                 toolItem(
                     option = LocalToolOption.PhoneUse,
                     icon = HugeIcons.Tap01,

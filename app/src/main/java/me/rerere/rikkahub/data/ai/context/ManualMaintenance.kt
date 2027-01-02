@@ -13,12 +13,6 @@ import me.rerere.rikkahub.data.model.omitAttachments
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-@Serializable
-enum class MaintenanceScope { AUTO, ALL, BEFORE, MESSAGE, PHASE, BATCHES }
-
-@Serializable
-enum class MaintenanceGoal { AUTO, RELEASE, SIZE, MAX }
-
 /** IDs always refer to the selected, non-excluded branch. No provider, prompt template or stored plan on the wire. */
 @Serializable
 data class MaintenanceOptions(

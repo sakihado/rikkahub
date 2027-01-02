@@ -48,8 +48,6 @@ import me.rerere.rikkahub.data.model.replyNode
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-internal enum class DebugView { MESSAGES, MESSAGE, QUEUE, CONFIG, CONTEXT, MAINTENANCE, HANDOFF, REQUEST, DUMP, RESEARCH }
-
 private fun UIMessagePart.kind() = when (this) {
     is UIMessagePart.Text -> "text"
     is UIMessagePart.Image -> "image"

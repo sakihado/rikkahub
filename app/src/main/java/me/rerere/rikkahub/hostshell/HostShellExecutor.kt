@@ -24,18 +24,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "HostShellExecutor"
 
-data class HostShellResult(
-    val exitCode: Int,
-    val stdoutBytes: ByteArray,
-    val stderrBytes: ByteArray,
-    val timedOut: Boolean = false,
-    val truncated: Boolean = false,
-    val effectiveIdentity: String = "",
-) {
-    val stdout: String get() = stdoutBytes.toString(Charsets.UTF_8)
-    val stderr: String get() = stderrBytes.toString(Charsets.UTF_8)
-}
-
 /**
  * 统一宿主机命令进程执行与取消器（专职命令派发、身份隔离契约与整棵子进程树生命周期清理）。
  *
@@ -656,8 +644,6 @@ class HostShellExecutor(
         private const val PROBE_RETRY_COOLDOWN_MS = 5_000L
     }
 }
-
-internal fun shellSingleQuote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"
 
 private class ByteStreamCollector(
     private val stream: InputStream,
