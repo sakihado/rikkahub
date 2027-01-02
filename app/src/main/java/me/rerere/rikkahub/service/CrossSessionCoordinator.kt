@@ -340,13 +340,10 @@ internal class CrossSessionCoordinator(
             session.claimReply()
         }
         val (_, pending) = initial.snapshot.approvalTarget(callId, kind, source) ?: return false
-        fun decide(state: ToolApprovalState): ReplyClaim? = synchronized(session) {
-            if (!initial.current(session)) return null
-            session.tryUpdate { it.withToolApproval(callId, state, source) } ?: return null
-            session.claimReply()
+        suspend fun decide(state: ToolApprovalState) = session.commitApproval { chat ->
+            if (initial.current(session)) chat.withToolApproval(callId, state, source) else null
         }
         suspend fun finish(claim: ReplyClaim): Boolean {
-            session.flush()
             if (!claim.current(session)) return false
             if (!claim.snapshot.isAwaitingToolApproval) onDecided(claim)
             return true
@@ -375,17 +372,16 @@ internal class CrossSessionCoordinator(
         }
         val id = proposal.requestId
         val consumed = debugAck(id, DebugRequestStatus.CONSUMED, "Approval consumed; dispatch result is pending")
-        val claim = decide(ToolApprovalState.Answered(consumed))
-        if (claim == null) {
-            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
-            return false
-        }
-        // Synchronous write-ahead barrier: an interrupted observer must never replay an already dispatched input.
-        try {
-            session.flush()
+        // Persist consumption before dispatch. Never reissue a consumed runtime proposal,
+        // including when the observer's decision could not be written.
+        val claim = try {
+            decide(ToolApprovalState.Answered(consumed))
         } catch (e: Exception) {
             diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN, error = e)
             throw e
+        } ?: run {
+            diagnostics.updateRequest(id, DebugRequestStatus.UNKNOWN)
+            return false
         }
         if (!claim.current(session)) {
             diagnostics.updateRequest(id, DebugRequestStatus.STALE)
@@ -410,11 +406,9 @@ internal class CrossSessionCoordinator(
             is DebugDispatchResult.Rejected -> dispatch.status to dispatch.message
         }
         if (status != DebugRequestStatus.ACCEPTED) diagnostics.updateRequest(id, status)
-        val answered = synchronized(session) {
-            if (!claim.current(session)) return false
-            session.tryUpdate { it.withDebugAnswer(callId, id, debugAck(id, status, message)) } ?: return false
-            session.claimReply()
-        }
+        val answered = session.commitApproval { chat ->
+            if (claim.current(session)) chat.withDebugAnswer(callId, id, debugAck(id, status, message)) else null
+        } ?: return false
         return finish(answered)
     }
 

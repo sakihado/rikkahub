@@ -133,6 +133,14 @@ class CrossSessionCoordinatorTest {
 
         // 3. With working storage, verify CONSUMED is already durable on disk BEFORE target action runs.
         harness.observerStore.beforeWrite = {}
+        harness.observerSession.flush()
+        assertEquals(prepared.approvalId, harness.observerSession.committed.value.pendingToolCalls.single().approvalId)
+        assertEquals(prepared.approvalId, harness.observerStore.persisted!!.pendingToolCalls.single().approvalId)
+        // The runtime proposal was spent. The now-expired card can only be closed as denied.
+        assertTrue(harness.coordinator.resolveDebugSend(harness.observerSession,
+            DebugCardDecision(prepared.approvalId, requestId, approved = true), automatic = false))
+        assertTrue(harness.targetActionsPerformed.isEmpty())
+        assertEquals(DebugRequestStatus.UNKNOWN, harness.diagnostics.request(requestId)?.status)
         val prepared2 = harness.propose("call-title-2", rename)
         val requestId2 = prepared2.metadata!!.getValue("debug_request_id").jsonPrimitive.content
 
@@ -151,6 +159,26 @@ class CrossSessionCoordinatorTest {
         assertTrue("Answered(CONSUMED) must be persisted before target action executes", sawConsumedOnDiskBeforeTargetMutation)
         assertEquals(listOf(ConversationAction.SetTitle("Renamed")), harness.targetActionsPerformed)
         assertEquals("Renamed", harness.targetSession.committed.value.title)
+    }
+
+    @Test fun `receipt write failure retains consumed approval and never repeats target action`() = runTest {
+        val h = TestHarness(backgroundScope).apply { initialize() }
+        val target = checkNotNull(h.coordinator.authorizeDiagnostics(h.observerId, h.targetId))
+        val tool = h.propose("once", """{"target":"$target","action":"set_title","text":"once"}""")
+        val id = tool.metadata!!.getValue("debug_request_id").jsonPrimitive.content
+        val decision = DebugCardDecision(tool.approvalId, id, approved = true)
+        val refused = IOException("lost delivery receipt")
+        h.onBeforeTargetPerform = { h.observerStore.beforeWrite = { throw refused } }
+        val result = runCatching { h.coordinator.resolveDebugSend(h.observerSession, decision, automatic = false) }
+        assertEquals("once", h.targetStore.persisted!!.title)
+        assertEquals(refused, result.exceptionOrNull())
+        h.observerStore.beforeWrite = {}
+        h.observerSession.flush()
+        val call = h.observerStore.persisted!!.messageNodes.last().selectedCandidate!!.calls.values.single()
+        assertTrue((call.approval as ToolApprovalState.Answered).answer.contains("\"status\":\"consumed\""))
+        assertEquals(null, call.receipt)
+        assertFalse(h.coordinator.resolveDebugSend(h.observerSession, decision, automatic = false))
+        assertEquals(listOf(ConversationAction.SetTitle("once")), h.targetActionsPerformed)
     }
 
     @Test

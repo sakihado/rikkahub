@@ -30,6 +30,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.ai.MODEL_SEARCH
 import me.rerere.rikkahub.data.model.QueuedInput
@@ -46,7 +47,6 @@ import me.rerere.rikkahub.data.ai.settle
 import me.rerere.rikkahub.data.ai.startOriginalTurn
 import me.rerere.rikkahub.data.model.AttemptFailure
 import me.rerere.rikkahub.data.model.ExecutionEnd
-import me.rerere.rikkahub.data.model.HistoryCandidate
 import me.rerere.rikkahub.data.model.execution
 import me.rerere.rikkahub.data.model.LocalResult
 import me.rerere.rikkahub.data.model.ModelResponse
@@ -493,46 +493,77 @@ class ConversationSession(
         change: (Conversation) -> Conversation?,
     ): Conversation? = writeMutex.withLock {
         currentCoroutineContext().ensureActive()
-        val baseline = written.value
         val position = target.run.position
         val (before, staged) = synchronized(this) {
             val latest = if (turn == null) committed.value else currentOriginal(turn)
-            val old = latest.pendingOwner(target) ?: return@withLock null
+            if (latest.pendingOwner(target) == null) return@withLock null
             val next = change(latest) ?: return@withLock null
-            old to publishCommitted(next, clearPreview)
+            latest.messageNodes[position] to publishCommitted(next, clearPreview)
         }
-        val candidate = checkNotNull(staged.messageNodes[position].selectedCandidate)
-        val writeReason = if (turn == null) ConversationWriteReason.USER_EDIT else ConversationWriteReason.CHECKPOINT
-        try {
-            flushLocked(writeReason, {
-                if (turn != null) check(currentOriginal(turn).messageNodes[position].selectedCandidate == candidate)
-            })
-        } catch (failure: Throwable) {
-            // Post-commit cancellation or validation failure must never rewind an acknowledged write.
-            if (written.value === baseline) synchronized(this) { rollbackOriginal(target, before, candidate) }
-            throw failure
-        }
+        flushOriginal(before, staged.messageNodes[position], turn)
         staged
     }
 
-    private fun rollbackOriginal(target: SupplementTarget, before: HistoryCandidate, staged: HistoryCandidate) {
+    /** Decide under the writer, not before queuing a flush. No other save can acknowledge a
+     * failed decision. Capture the branch version at publication, never after a suspended write. */
+    internal suspend fun commitApproval(change: (Conversation) -> Conversation?): ReplyClaim? = writeMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        val (before, claim) = synchronized(this) {
+            val node = committed.value.replyNode ?: return@withLock null
+            tryUpdate(change) ?: return@withLock null
+            node to claimReply()
+        }
+        flushOriginal(before, claim.node)
+        claim
+    }
+
+    /** Called with writeMutex held, including rollback. A post-commit cancellation or stale
+     * continuation cannot rewind the write (especially a consumed diagnostic approval). */
+    private suspend fun flushOriginal(before: MessageNode, staged: MessageNode, turn: ReplyTurn? = null) {
+        val baseline = written.value
+        val reason = if (turn == null) ConversationWriteReason.USER_EDIT else ConversationWriteReason.CHECKPOINT
+        try {
+            flushLocked(reason, {
+                if (turn != null) check(currentOriginal(turn).pendingOwner(checkNotNull(turn.target)) == staged.selectedCandidate)
+            })
+        } catch (failure: Throwable) {
+            if (written.value === baseline) synchronized(this) { rollbackOriginal(before, staged) }
+            throw failure
+        }
+    }
+
+    private fun rollbackOriginal(oldNode: MessageNode, stagedNode: MessageNode) {
         val latest = committed.value
         val nodes = latest.messageNodes.toMutableList()
-        val index = nodes.indexOfFirst { it.id == target.nodeId }
+        val index = nodes.indexOfFirst { it.id == oldNode.id }
         val node = nodes.getOrNull(index) ?: return
+        val before = oldNode.selectedCandidate
+        if (before == null) {
+            // Aggregate cards have no original log. Only restore the affected reply's parts,
+            // even if the selection or translation changed while the writer was suspended.
+            if (node.candidates != null) return
+            val staged = stagedNode.currentMessage
+            val current = node.messages.singleOrNull { it.id == staged.id && it.parts == staged.parts } ?: return
+            publishCommitted(latest.upsertMessage(node.id, current.copy(parts = oldNode.currentMessage.parts)), clearPreview = false)
+            return
+        }
+        val staged = checkNotNull(stagedNode.selectedCandidate)
         val candidates = node.candidates?.toMutableList() ?: return
-        val slot = candidates.indexOfFirst { it.id == target.replyId }
+        val slot = candidates.indexOfFirst { it.id == before.id }
         val current = candidates.getOrNull(slot) ?: return
-        if (current.execution != target.run || current.originals.take(staged.originals.size) != staged.originals) return
-        // A branch change may already have detached this exact run; preserve its end or a
-        // concurrent approval, without carrying the failed delta into the next terminal flush.
+        if (current.execution != before.execution || current.originals.take(staged.originals.size) != staged.originals) return
+        // Preserve concurrent metadata and any end recorded when the branch detached.
         val suffix = current.originals.drop(staged.originals.size)
         val ended = suffix.filterIsInstance<ExecutionEnd>().singleOrNull()
         val returned = ended != null && ended.reason != AssistantStopReason.AWAITING_APPROVAL &&
             ended.reason != AssistantStopReason.RUNNING
-        candidates[slot] = before.copy(
+        candidates[slot] = current.copy(
             originals = before.originals + suffix,
-            pending = if (returned) before.pending.map { it.copy(returned = true) } else before.pending,
+            pending = when {
+                staged.pending == before.pending -> current.pending
+                returned -> before.pending.map { it.copy(returned = true) }
+                else -> before.pending
+            },
         )
         nodes[index] = node.copy(candidates = candidates)
         publishCommitted(latest.copy(messageNodes = nodes), clearPreview = false)

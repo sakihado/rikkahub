@@ -452,11 +452,8 @@ internal class TurnEngine(
         canDecide: (Conversation) -> Boolean = { true },
         continueTurn: suspend (ReplyClaim) -> Unit,
     ): Boolean {
-        val claim = synchronized(session) {
-            session.tryUpdate { it.takeIf(canDecide)?.withToolApproval(toolCallId, decision) } ?: return false
-            session.claimReply()
-        }
-        session.flush()
+        val claim = session.commitApproval { it.takeIf(canDecide)?.withToolApproval(toolCallId, decision) }
+            ?: return false
         if (!claim.current(session)) return false
         if (!claim.snapshot.isAwaitingToolApproval) continueTurn(claim)
         return true

@@ -11,6 +11,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -47,6 +48,9 @@ import me.rerere.rikkahub.data.ai.SearchDelivery
 import me.rerere.rikkahub.ui.pages.chat.ChatSendController
 import me.rerere.rikkahub.ui.pages.chat.ChatSendDecision
 import me.rerere.rikkahub.ui.pages.chat.ChatSubmitMode
+import io.ktor.http.HttpStatusCode
+import me.rerere.rikkahub.web.dto.ToolApprovalRequest
+import me.rerere.rikkahub.web.routes.webToolApprovalStatus
 import me.rerere.rikkahub.web.dto.SendMessageRequest
 import me.rerere.rikkahub.web.routes.sendAction
 import me.rerere.ai.provider.CustomBody
@@ -136,6 +140,7 @@ class CollaborationServiceTest {
     private fun text(value: String) = listOf(UIMessagePart.Text(value))
     private fun assign(name: String, task: String = "order-from-director") =
         ASSIGN_SESSION to """{"target":"$name","task":"$task","deliverable":"evidence"}"""
+    private var pairedApproval = false
     private val write = "write" to "{}"
     private val inspect = "inspect" to "{}"
     private val close = END_COLLABORATION to """{"conclusion":"checked"}"""
@@ -209,7 +214,10 @@ class CollaborationServiceTest {
                 "\"content\":${JsonInstant.encodeToString(value)}"
             } else {
                 val args = JsonInstant.encodeToString(call.second)
-                """"tool_calls":[{"id":"$name-$n","type":"function","function":{"name":"${call.first}","arguments":$args}}]"""
+                fun declaration(id: String) =
+                    """{"id":"$id","type":"function","function":{"name":"${call.first}","arguments":$args}}"""
+                val extra = if (pairedApproval) "," + declaration("$name-extra-$n") else ""
+                """"tool_calls":[${declaration("$name-$n")}$extra]"""
             }
             val reason = if (call == null) "stop" else "tool_calls"
             val response = """{"id":"test","choices":[{"index":0,"message":{"role":"assistant",$output},"finish_reason":"$reason"}]}"""
@@ -470,6 +478,59 @@ class CollaborationServiceTest {
     private val registry get() = ChatService::class.java.getDeclaredField("sessionManager").run {
         isAccessible = true
         get(service) as ConversationSessionManager
+    }
+
+    @Test fun normalApprovals() = approvalPair(fault = false, allowSecond = true)
+    @Test fun failedApprovalSiblingAllowed() = approvalPair(fault = true, allowSecond = true)
+    @Test fun failedApprovalSiblingDenied() = approvalPair(fault = true, allowSecond = false)
+
+    private fun approvalPair(fault: Boolean, allowSecond: Boolean) = fixture {
+        pairedApproval = true
+        script = { _, n -> if (n == 1) write else null }
+        send()
+        val ids = chat(a).pendingToolCalls.map { it.approvalId }
+        assertEquals(2, ids.size)
+        assertEquals(2, ids.distinct().size)
+        val (first, second) = ids
+        suspend fun checkBatch(pending: List<String>, executions: Int = 0, requests: Int = 1) {
+            val memory = chat(a)
+            val saved = checkNotNull(db.repo.getConversationById(a))
+            assertEquals(pending, memory.pendingToolCalls.map { it.approvalId })
+            assertEquals(pending, saved.pendingToolCalls.map { it.approvalId })
+            assertEquals(List(executions) { a }, writes)
+            assertEquals(requests, turns("alpha").size)
+        }
+        if (fault) db.sql("""CREATE TRIGGER block_approval BEFORE INSERT ON history_original
+            BEGIN SELECT RAISE(ABORT,'approval refused'); END""")
+        lateinit var receipt: Deferred<Boolean>
+        val status = webToolApprovalStatus(ToolApprovalRequest(first, true)) { id, allow, reason, answer ->
+            service.handleToolApproval(a, id, allow, reason, answer).also { receipt = it }
+        }
+        assertEquals(!fault, receipt.await())
+        assertEquals(if (fault) HttpStatusCode.Forbidden else HttpStatusCode.Accepted, status)
+        settle(expectError = fault)
+        checkBatch(if (fault) ids else listOf(second))
+        if (fault) db.sql("DROP TRIGGER block_approval")
+        assertTrue(service.handleToolApproval(a, second, allowSecond).await())
+        settle(expectError = fault)
+        if (fault) {
+            checkBatch(listOf(first))
+            val saved = checkNotNull(db.repo.getConversationById(a)).messageNodes.last().selectedCandidate!!
+            assertEquals(null, saved.calls.getValue(Uuid.parse(first)).decision)
+            assertTrue(saved.calls.getValue(Uuid.parse(second)).decision != null)
+            assertTrue(saved.calls.values.all { it.dispatch == null && it.result == null })
+            assertTrue(service.handleToolApproval(a, first, true).await())
+            settle(expectError = true)
+        }
+        checkBatch(emptyList(), if (allowSecond) 2 else 1, requests = 2)
+        val saved = checkNotNull(db.repo.getConversationById(a)).messageNodes.last().selectedCandidate!!
+        val dispatched = saved.calls.filterValues { it.dispatch != null }.keys.map { it.toString() }.toSet()
+        assertEquals(if (allowSecond) ids.toSet() else setOf(first), dispatched)
+        assertEquals(if (allowSecond) LocalResult.Outcome.SUCCESS else LocalResult.Outcome.DENIED,
+            saved.calls.getValue(Uuid.parse(second)).result?.outcome)
+        assertFalse(service.handleToolApproval(a, first, true).await())
+        settle(expectError = fault)
+        checkBatch(emptyList(), if (allowSecond) 2 else 1, requests = 2)
     }
 
     @Test fun `retrying the same title acknowledges only SQL title before any flush`() = fixture {

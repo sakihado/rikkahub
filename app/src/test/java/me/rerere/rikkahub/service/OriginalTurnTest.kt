@@ -1069,6 +1069,127 @@ class OriginalTurnTest {
         assertTrue(runCatching { PendingSupplement(sent.asHistoryInput(), Uuid.random()) }.isFailure)
     }
 
+    @Test fun `a failed single approval cannot ride a metadata flush or supplement after reopen`() = scenario {
+        tools = listOf(write(true))
+        send = { if (it == 1) listOf(writeCall) else text("done") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val card = chat.pendingToolCalls.single().approvalId
+        val kept = checkNotNull(live.commitSupplement(target, text("original") + log))
+        val before = chat.answer
+        fault = {
+            live.update { it.copy(title = "edited during SQL") }
+            throw IOException("denied")
+        }
+        for (state in listOf(approve, ToolApprovalState.Denied())) {
+            val error = runCatching { engine.resolveToolApproval(live, card, state) { error("unconfirmed") } }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(before, chat.answer)
+            assertEquals(before, database.repo.getConversationById(chat.id)!!.answer)
+        }
+        fault = {}
+        live.flush()
+        val persisted = database.repo.getConversationById(chat.id)!!
+        assertEquals("edited during SQL", persisted.title)
+        assertEquals(before, persisted.answer)
+        val edited = checkNotNull(live.commitSupplement(target, text("updated") + log, kept))
+        val waiting = reopen()
+        assertEquals(before.originals, waiting.originals)
+        assertEquals(listOf(edited), waiting.pending)
+        assertEquals(card, chat.pendingToolCalls.single().approvalId)
+        assertEquals(0, writes)
+        assertEquals(1, requests.size)
+        assertTrue(engine.resolveToolApproval(live, card, approve) { completed(turn(claim = it)) })
+        assertEquals(1, writes)
+        assertEquals(2, requests.size)
+        assertEquals(edited.input.parts, requests.last().last().parts)
+    }
+
+    @Test fun `an answer behind a failing writer cannot be adopted by the queued decision`() = scenario {
+        tools = listOf(buildAskUserTool(), write(true))
+        send = { if (it == 1) listOf(ask, writeCall) else text("ok") }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val (question, write) = chat.pendingToolCalls
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fault = {
+            fault = {}
+            started.complete(Unit)
+            release.await()
+            throw IOException("answer refused")
+        }
+        val first = async { runCatching {
+            engine.resolveToolApproval(live, question.approvalId, answered) { error("question was not saved") }
+        } }
+        started.await()
+        val second = async { engine.resolveToolApproval(live, write.approvalId, approve) { error("still pending") } }
+        val ordinary = async { live.flush() }
+        runCurrent()
+        assertFalse(second.isCompleted)
+        assertFalse(ordinary.isCompleted)
+        release.complete(Unit)
+        assertTrue(first.await().exceptionOrNull() is IOException)
+        assertTrue(second.await())
+        ordinary.await()
+        val waiting = reopen()
+        assertNull(waiting.calls.values.first().decision)
+        assertEquals(approve, waiting.calls.values.last().approval)
+        assertEquals(0, writes)
+        assertEquals(1, requests.size)
+        assertTrue(engine.resolveToolApproval(live, question.approvalId, ToolApprovalState.Answered("Linux")) {
+            completed(turn(claim = it))
+        })
+        assertEquals(text("Linux"), reopen().calls.values.first().result!!.output)
+        assertEquals(1, writes)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun `approval rollback follows the old candidate without moving branch selection`() = scenario {
+        completed(turn())
+        val first = chat.answer
+        val node = chat.replyNode!!.id
+        tools = listOf(write(true))
+        send = { listOf(writeCall) }
+        assertTrue(turn(regenerate = node) is TurnOutcome.AwaitingApproval)
+        val card = chat.pendingToolCalls.single().approvalId
+        val before = chat.answer
+        fault = {
+            live.update { it.selectBranch(node, 0) }
+            throw IOException("branch moved")
+        }
+        val failure = runCatching { engine.resolveToolApproval(live, card, approve) { error("detached") } }
+        assertTrue(failure.exceptionOrNull() is IOException)
+        fault = {}
+        live.flush()
+        assertEquals(first, reopen())
+        live.update { it.selectBranch(node, 1) }
+        assertEquals(before, chat.answer)
+        assertEquals(card, chat.pendingToolCalls.single().approvalId)
+        assertEquals(0, writes)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun `cancelling during acknowledged SQL never revokes a decision or dispatches on cancellation`() = scenario {
+        tools = listOf(write(true))
+        send = { listOf(writeCall) }
+        assertTrue(turn() is TurnOutcome.AwaitingApproval)
+        val card = chat.pendingToolCalls.single().approvalId
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fault = { entered.complete(Unit); release.await() }
+        val worker = launch { engine.resolveToolApproval(live, card, approve) { error("stopped") } }
+        entered.await()
+        worker.cancel()
+        release.complete(Unit)
+        worker.join()
+        assertTrue(worker.isCancelled)
+        fault = {}
+        assertEquals(approve, chat.answer.calls.values.single().approval)
+        assertEquals(approve, reopen().calls.values.single().approval)
+        assertFalse(engine.resolveToolApproval(live, card, approve) { error("duplicate") })
+        assertEquals(0, writes)
+        assertEquals(1, requests.size)
+    }
+
     @Test fun `approval waits for all siblings and transfers supplements only to the exact successor`() = scenario {
         tools = listOf(buildAskUserTool(), write(approval = true))
         send = { if (it == 1) listOf(ask, writeCall) else text("ok") }
