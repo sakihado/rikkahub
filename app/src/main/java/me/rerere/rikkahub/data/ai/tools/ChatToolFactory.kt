@@ -14,12 +14,10 @@ import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.service.ConversationOptions
 import me.rerere.rikkahub.service.ToolEnvironment
 import me.rerere.rikkahub.utils.JsonInstant
-import me.rerere.ai.core.ApprovalGate.Requirement
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.subagent.sourceRef
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
-import me.rerere.rikkahub.BuildConfig
 import android.content.Context
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -117,11 +115,11 @@ class ChatToolFactory(
             val ready = workspace?.shellStatus == WorkspaceShellStatus.READY.name
             if (executing && ready && local && config.workspaceHostAccess) localTools.ensureHostPrivilegeIfNeeded()
             val backend = localTools.backend
-            val host = config.workspaceHostAccess && local && !BuildConfig.IS_PLAY_STORE && backend.isPrivileged
+            val host = config.workspaceHostAccess && local && localTools.hostSupported && backend.isPrivileged
             val environment = ToolEnvironment(
                 workspaceReady = ready && (local || workspace.isSsh()) && workspaceRepository.layoutOf(workspace, host) != null,
                 workspaceKey = workspace?.accessKey(),
-                localWorkspace = local, hostSupported = !BuildConfig.IS_PLAY_STORE,
+                localWorkspace = local, hostSupported = localTools.hostSupported,
                 hostReady = backend.isPrivileged, rootAvailable = backend.supportsUid0,
                 phoneAvailable = localTools.phoneAvailable,
                 skills = if (executing && config.skills.isEmpty()) emptySet() else skillManager.listSkills().mapTo(hashSetOf()) { it.name },
@@ -223,20 +221,6 @@ class ChatToolFactory(
         return tools
     }
 }
-
-/** Plan before the durable barrier, then check again after it. Keep answer/confirm policies intact. */
-internal fun Tool.boundTo(binding: String, validate: suspend () -> Unit = {}, allowed: () -> Boolean): Tool = copy(
-    executionScope = binding,
-    approvalPolicy = { input ->
-        if (!allowed()) Requirement.Reject("工具授权已变更，请重新发起")
-        else approvalPolicy?.invoke(input) ?: if (needsApproval(input)) Requirement.Confirm else Requirement.Allow
-    },
-    execute = { input ->
-        validate()
-        check(allowed()) { "工具授权已变更，请重新发起" }
-        execute(input)
-    },
-)
 
 internal fun Tool.boundToWorkspace(
     scope: LocalTurnScope, workspace: WorkspaceEntity, host: Boolean,

@@ -73,7 +73,6 @@ import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
 
 internal class ChatService(
@@ -92,7 +91,7 @@ internal class ChatService(
     private val backgroundShellManager: BackgroundShellManager,
     // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; omit upstream ChatDraftStore.
     private val chatDraftManager: ChatDraftManager,
-    hostPrivilegeManager: HostPrivilegeManager? = null,
+    requestHost: suspend (Uuid) -> Unit = { error("Host unavailable") },
     private val shellApprovalStore: ShellApprovalStore? = null,
     private val diagnostics: ChatDiagnostics,
     private val workspaceRepository: WorkspaceRepository? = null,
@@ -197,8 +196,7 @@ internal class ChatService(
         settingsStore = settingsStore,
         conversationRepo = conversationRepo,
         projectRepository = projectRepository,
-        hostPrivilegeManager = hostPrivilegeManager,
-        workspaceRepository = workspaceRepository,
+        requestHost = requestHost,
         revoke = ::revokeCapabilities,
         sessionManager = sessionManager,
         withLoadedSession = { id, createIfMissing, block ->

@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import me.rerere.rikkahub.hostshell.HostShellExecutor
 import me.rerere.rikkahub.hostshell.ShellApprovalStore
@@ -84,7 +85,9 @@ val appModule = module {
     }
 
     single {
-        LocalTools(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), lazy { get() })
+        LocalTools(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) { id, args ->
+            get<ChatService>().readDebug(id, args)
+        }
     }
 
     single { AppScope() }
@@ -214,7 +217,15 @@ val appModule = module {
             backgroundShellManager = get(),
             // [FORK-MERGE-POLICY: DRAFTS & HOST-SHELL] Keep ChatDraftManager + HostShell deps; drop upstream ChatDraftStore.
             chatDraftManager = get(),
-            hostPrivilegeManager = get(),
+            requestHost = { id ->
+                val local = get<LocalTools>()
+                val workspaces = get<WorkspaceRepository>()
+                val workspace = workspaces.getById(id.toString())
+                check(local.hostSupported && workspace != null && workspace.type == me.rerere.workspace.WorkspaceType.LOCAL.name &&
+                    workspace.shellStatus == me.rerere.workspace.WorkspaceShellStatus.READY.name) { "需要可用的本地工作区" }
+                check(get<HostPrivilegeManager>().ensurePrivilegedAccess(interactive = true)) { "设备未授予宿主访问" }
+                check(workspaces.getById(workspace.id) == workspace) { "工作区已变更，请重新确认" }
+            },
             shellApprovalStore = get(),
             diagnostics = get(),
             workspaceRepository = get(),

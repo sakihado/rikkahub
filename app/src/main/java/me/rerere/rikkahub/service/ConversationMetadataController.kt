@@ -5,16 +5,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.workspace.WorkspaceShellStatus
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ProjectRepository
-import me.rerere.rikkahub.hostshell.HostPrivilegeManager
 import kotlin.uuid.Uuid
 
 /**
@@ -27,8 +23,7 @@ internal class ConversationMetadataController(
     private val settingsStore: SettingsStore,
     private val conversationRepo: ConversationRepository,
     private val projectRepository: ProjectRepository,
-    private val hostPrivilegeManager: HostPrivilegeManager?,
-    private val workspaceRepository: WorkspaceRepository?,
+    private val requestHost: suspend (Uuid) -> Unit,
     private val revoke: (Uuid, Revocation) -> Unit,
     private val sessionManager: ConversationSessionManager,
     private val withLoadedSession: suspend (Uuid, Boolean, suspend (ConversationSession) -> Unit) -> Unit,
@@ -39,13 +34,8 @@ internal class ConversationMetadataController(
             val source = session.committed.value
             if (choice is Choice.Shield && choice.mode > source.hostAccess) {
                 check(source.config?.let { it.localProblem == null } == true) { "请先补齐会话配置" }
-                check(!BuildConfig.IS_PLAY_STORE && source.config?.acp == null && source.config?.workspaceId == choice.workspace)
-                val workspace = choice.workspace?.let { workspaceRepository?.getById(it.toString()) }
-                check(workspace != null && workspace.type == me.rerere.workspace.WorkspaceType.LOCAL.name && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
-                    "需要可用的本地工作区"
-                }
-                check(hostPrivilegeManager?.ensurePrivilegedAccess(interactive = true) == true) { "设备未授予宿主访问" }
-                check(workspaceRepository?.getById(workspace.id) == workspace) { "工作区已变更，请重新确认" }
+                check(source.config?.acp == null && source.config?.workspaceId == choice.workspace)
+                requestHost(checkNotNull(choice.workspace))
             }
             check(session.updateConfiguration(transform = { current ->
                 if (choice is Choice.Shield && choice.mode != HostAccess.OFF) {

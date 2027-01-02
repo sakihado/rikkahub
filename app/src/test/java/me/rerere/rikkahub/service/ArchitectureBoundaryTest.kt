@@ -8,6 +8,16 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 class ArchitectureBoundaryTest {
+    @Test fun `device grants and channel flags stay out of runtime decisions`() {
+        val root = File("src/main/java/me/rerere/rikkahub")
+        for (path in listOf("service/ChatService", "service/ConversationMetadataController", "service/ConversationOptions",
+            "data/ai/context/LocalTurnScope", "data/ai/tools/ChatToolFactory")) {
+            val text = root.resolve("$path.kt").readText()
+            assertTrue(path, "HostPrivilegeManager" !in text && "IS_PLAY_STORE" !in text)
+        }
+        assertTrue("ChatService" !in root.resolve("data/ai/tools/local/LocalTools.kt").readText())
+    }
+
     @Test fun `execution and authorization do not import the settings catalogue or preset`() {
         val root = File("src/main/java/me/rerere/rikkahub")
         val forbidden = Regex("""^import me\.rerere\.rikkahub\.data\.(datastore\.|model\.(Assistant$|getAssistantOf|getStoredAssistantOf))""")

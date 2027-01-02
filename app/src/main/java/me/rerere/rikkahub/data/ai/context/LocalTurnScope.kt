@@ -27,7 +27,7 @@ internal class LocalTurnScope(val resources: LocalResources, source: Conversatio
     private val customPrompt = source.activeCustomSystemPrompt
     val projectPrompt = choices.projectPrompt
     val cwd = source.workspaceCwd
-    val hostAccess = source.workspaceHostAccess && !me.rerere.rikkahub.BuildConfig.IS_PLAY_STORE
+    val hostAccess = source.workspaceHostAccess
     private val excluded = source.contextState.excludedMessages
     @Volatile var research: ContextResearch? = null
         get() = field?.takeIf { it.active }

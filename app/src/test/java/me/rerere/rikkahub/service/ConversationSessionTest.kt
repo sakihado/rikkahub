@@ -167,6 +167,20 @@ class ConversationSessionTest {
         }
     }
 
+    @Test fun `same visible reply cannot authorize writes through a replacement slot`() = runTest {
+        val id = Uuid.random()
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, FakeConversationStore(null), {})
+        session.initialize(load = { Conversation.ofId(id) })
+        session.setJob(backgroundScope.launch { awaitCancellation() })
+        val turn = session.beginReply("old", session.committed.value, Uuid.random(), null)
+        val reply = partialReply()
+        session.showPreview(turn, reply)
+        session.setJob(backgroundScope.launch { awaitCancellation() })
+        assertTrue(runCatching { session.showPreview(turn, reply) }.isFailure)
+        assertFalse(session.interruptReply(turn, AssistantStopReason.ERROR))
+        session.cancelJobs()
+    }
+
     @Test
     fun `metadata edits survive reopening and final generation save`() = runBlocking {
         val id = Uuid.random()
@@ -823,7 +837,8 @@ class ConversationSessionTest {
             saving.complete(Unit)
             allowSave.await()
         }
-        val generation = launch(start = CoroutineStart.UNDISPATCHED) {
+        val previewed = CompletableDeferred<Unit>()
+        val generation = launch(start = CoroutineStart.LAZY) {
             val turn = session.beginReply("cancel", session.committed.value, Uuid.random(), null)
             flow {
                 emit(partialReply())
@@ -833,9 +848,11 @@ class ConversationSessionTest {
                 session.finishGeneration(turn)
             }.collect { message ->
                 session.showPreview(turn, message)
+                previewed.complete(Unit)
             }
         }
         session.setJob(generation)
+        previewed.await()
         generation.cancel()
         saving.await()
         assertFalse(generation.isCompleted)

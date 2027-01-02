@@ -68,6 +68,8 @@ Android 聊天页「更多 → 会话协作」经 `ChatControls` 进入[会话�
 
 ## 工具从提出到完成
 
+**执行槽不等于历史执行。** 主请求与审批续行共用 `SessionCollaboration.executors` 过滤后的实际表。`ConversationSession.bindDispatch` 在同步确认后按活动槽、当前分支与候选核对 `CallDispatch` 及声明绑定；子任务定向停止、受控操作和独立搜索也用 `currentDispatch`，再分别核对运行号、授权和来源。原目标可在新槽批准旧声明，旧槽不能凭回复相同继续写。`Tool.boundTo` 在计划和执行时再问单项授权；工作区查询与设备授权分开，授权返回后仍须符合原会话和工作区。
+
 **传输结束不等于工具批次有效。** 例如 Google 返回可解析的 `functionCall`，却以 `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL` 或 `SAFETY` 终止。即使随后收到 `[DONE]`，这批声明也不能进入历史等待审批或派发。适配器保留终止原因及已报告用量，`AgentLoop` 在网络重试之外、处理完整步骤之前统一核验本次新增的本地调用。传输中断、生成截断、候选拒绝分别处理；候选终止原因不是 HTTP 错误码，也不触发输入缩减。没有本地调用的正常空响应不受此门槛影响。
 
 | 时点 | 可以确认的事实 |

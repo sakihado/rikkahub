@@ -14,7 +14,7 @@ import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.rikkahub.service.ChatDiagnostics
-import me.rerere.rikkahub.service.ChatService
+import kotlinx.serialization.json.JsonObject
 import me.rerere.tts.provider.TTSManager
 import kotlin.uuid.Uuid
 
@@ -29,7 +29,7 @@ class LocalTools internal constructor(
     private val hostShellExecutor: HostShellExecutor,
     private val shellApprovalStore: ShellApprovalStore,
     private val diagnostics: ChatDiagnostics,
-    private val chatService: Lazy<ChatService>,
+    private val readDebug: suspend (Uuid, JsonObject) -> String,
 ) {
     val timeTool by lazy { buildTimeInfoTool() }
 
@@ -41,6 +41,7 @@ class LocalTools internal constructor(
 
     val chartDisplayTool by lazy { buildChartDisplayTool() }
 
+    internal val hostSupported get() = !BuildConfig.IS_PLAY_STORE
     internal val backend get() = hostPrivilegeManager.backendState.value
     internal val phoneAvailable get() = PhoneUseManager.isSupported && isFloatingChatWindowOn(context, settingsStore.settingsFlow.value)
 
@@ -81,7 +82,7 @@ class LocalTools internal constructor(
             buildDebugSessionsTool(diagnostics, conversationId),
             buildDebugConversationTool(diagnostics, conversationId),
             buildDebugTraceTool(diagnostics, conversationId),
-            buildDebugReadTool { args -> chatService.value.readDebug(conversationId, args) },
+            buildDebugReadTool { args -> readDebug(conversationId, args) },
             buildDebugActionTool(),
         )
         LocalToolOption.GlobalDiagnostics -> globalDiagnosticTools(listOf(option), allowed)
@@ -89,7 +90,7 @@ class LocalTools internal constructor(
     }
 
     suspend fun ensureHostPrivilegeIfNeeded() {
-        if (!BuildConfig.IS_PLAY_STORE && !hostPrivilegeManager.backendState.value.isPrivileged) {
+        if (hostSupported && !hostPrivilegeManager.backendState.value.isPrivileged) {
             hostPrivilegeManager.ensurePrivilegedAccess(interactive = false)
         }
     }

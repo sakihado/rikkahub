@@ -108,11 +108,12 @@ class SubagentActivitiesTest {
                 assertEquals(TaskStatus.WAITING_APPROVAL, first.first()?.status)
                 assertTrue(engine.resolveToolApproval(session, pending.getTools()[0].approvalId, ToolApprovalState.Approved) { error("early start") })
                 assertEquals(TaskStatus.QUEUED, first.first()?.status)
-                val outcome = async {
+                val outcome = async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                     engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) { claim ->
                         assertEquals(TurnOutcome.Completed, turn(claim))
                     }
                 }
+                session.setJob(outcome)
                 reader.await()
                 sibling.await()
                 val live = checkNotNull(first.first())
@@ -336,11 +337,12 @@ class SubagentActivitiesTest {
                     assertTrue(engine.resolveToolApproval(session, pending.getTools()[0].approvalId, ToolApprovalState.Approved) { error("early") })
                     assertEquals(TaskStatus.QUEUED, first.first()?.status)
 
-                    val outcome = async {
+                    val outcome = async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                         engine.resolveToolApproval(session, pending.getTools()[1].approvalId, ToolApprovalState.Approved) { claim ->
                             assertEquals(TurnOutcome.Completed, turn(claim))
                         }
                     }
+                    session.setJob(outcome)
                     reader.await()
                     sibling.await()
 

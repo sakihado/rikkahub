@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.OriginalCheckpoint
+import me.rerere.ai.core.Tool
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.ExecutionSource
 import me.rerere.ai.ui.UIMessagePart
@@ -109,28 +110,44 @@ class ConversationSession(
 
     @Synchronized
     internal fun setSupplementStep(turn: ReplyTurn, stepId: Uuid?, selectedIds: Set<Uuid>, sending: Boolean) {
-        if (activeReply !== turn || turn.settled) return
+        if (!ownsReply(turn)) return
         val run = turn.target?.run ?: return
         _liveSupplementStep.value = stepId?.let { LiveSupplementStep(run.id, it, selectedIds, sending) }
     }
 
-    /** Tool arguments cannot name a sender or mint a dispatch. Verify both the active slot and
-     * its durable local call, not the provider ID or a matching historical tool card. */
+    /** Slot, selected execution and acknowledged dispatch are distinct proofs. An approval may
+     * start a new execution of the same candidate; never use the declaring run as its dispatcher. */
     private fun currentDispatch(
-        invocation: LocalInvocation, name: String, scope: String, bound: ExecutionSource,
+        replyId: Uuid, callId: Uuid, name: String, scope: String?,
     ): SupplementTarget? {
         val turn = activeReply ?: return null
         val site = turn.target ?: return null
-        if (turn.settled || turn.incarnation != incarnation || turn.slot != jobToken || getJob()?.isActive != true ||
-            invocation.replyId != site.replyId || site.run.conversationId != id ||
-            !site.run.source.sameTarget(bound)) return null
+        if (!ownsReply(turn) || getJob()?.isActive != true || replyId != site.replyId ||
+            replyMessageId.value != replyId || site.run.conversationId != id) return null
         val chat = committed.value
         if (!chat.owns(site)) return null
-        val call = chat.replyNode?.selectedCandidate?.calls?.get(invocation.callId) ?: return null
-        if (call.retired || !call.unknown || call.dispatch?.executionId != site.run.id ||
+        val candidate = chat.pendingOwner(site) ?: return null
+        val call = candidate.calls[callId] ?: return null
+        if (candidate.settlement != null || call.retired || !call.unknown || call.dispatch?.executionId != site.run.id ||
             call.declaration.name != name || call.declaration.executionScope != scope ||
-            lastWritten.replyNode?.selectedCandidate?.calls?.get(invocation.callId) != call) return null
+            lastWritten.pendingOwner(site)?.calls?.get(callId) != call) return null
         return site
+    }
+
+    private fun currentDispatch(
+        invocation: LocalInvocation, name: String, scope: String?, bound: ExecutionSource,
+    ) = currentDispatch(invocation.replyId, invocation.callId, name, scope)?.takeIf { it.run.source.sameTarget(bound) }
+
+    /** Only the final, filtered table gets this guard. The child uses its own read-only table. */
+    internal fun bindDispatch(turnId: String, bound: ExecutionSource, tools: List<Tool>) = tools.map { tool ->
+        tool.copy(execute = { input ->
+            val invocation = checkNotNull(currentCoroutineContext()[LocalInvocation])
+            synchronized(this) {
+                check(activeReply?.turnId == turnId &&
+                    currentDispatch(invocation, tool.name, tool.executionScope, bound) != null) { "Stale tool dispatch" }
+            }
+            tool.execute(input)
+        })
     }
 
     @Synchronized
@@ -163,11 +180,8 @@ class ConversationSession(
         val dispatch = call.dispatch
         if (dispatch != null) {
             val runId = tool.delegation?.runId ?: return none
-            val turn = activeReply?.takeIf { !it.settled && it.incarnation == incarnation } ?: return none
-            if (replyMessageId.value != parentId || turn.nodeId != node.id || turn.target != target) return none
-            if (candidate.settlement != null) return none
-            if (dispatch.executionId != owner.id || dispatch.delegateRun != runId ||
-                call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
+            if (currentDispatch(parentId, callId, tool.toolName, tool.executionScope) != target ||
+                dispatch.delegateRun != runId || call.approval != me.rerere.ai.ui.ToolApprovalState.Approved
             ) return none
             return SubagentOwnership.RUNNING
         }
@@ -410,9 +424,13 @@ class ConversationSession(
         return turn
     }
 
+    // A cancelled job may still settle its own slot, but cannot dispatch or write through a successor.
+    private fun ownsReply(turn: ReplyTurn) = activeReply === turn && !turn.settled &&
+        turn.incarnation == incarnation && turn.conversationId == id && turn.slot == jobToken
+
     @Synchronized
     internal fun requireActiveReply(turn: ReplyTurn) {
-        check(activeReply === turn && !turn.settled && turn.incarnation == incarnation && turn.conversationId == id) {
+        check(ownsReply(turn)) {
             "Stale reply"
         }
     }
@@ -583,7 +601,7 @@ class ConversationSession(
     /** Only a terminal interruption may salvage the visible, non-executable tail. */
     @Synchronized
     internal fun interruptReply(turn: ReplyTurn, reason: AssistantStopReason): Boolean {
-        if (activeReply !== turn || turn.settled) return false
+        if (!ownsReply(turn)) return false
         require(reason == AssistantStopReason.ERROR || reason == AssistantStopReason.CANCELLED)
         if (committed.value.config?.acp == null) {
             if (turn.target != null) settleOriginal(turn, reason) else turn.settled = true

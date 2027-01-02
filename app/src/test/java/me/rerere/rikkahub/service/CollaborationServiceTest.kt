@@ -257,6 +257,27 @@ class CollaborationServiceTest {
         }
     }
 
+    private var grantHost: suspend (Uuid) -> Unit = { error("unexpected permission request") }
+
+    @Test fun `delayed device grant cannot authorize another workspace`() = fixture {
+        val first = Uuid.random()
+        val second = Uuid.random()
+        service.perform(a, Choice.Workspace(first))
+        val waiting = CompletableDeferred<Uuid>()
+        val release = CompletableDeferred<Unit>()
+        grantHost = { waiting.complete(it); release.await() }
+        coroutineScope {
+            val result = async { runCatching { service.perform(a, Choice.Shield(HostAccess.SHELL, first)) } }
+            assertEquals(first, waiting.await())
+            service.perform(a, Choice.Workspace(second))
+            release.complete(Unit)
+            assertTrue(result.await().isFailure)
+        }
+        assertEquals(second, chat(a).config?.workspaceId)
+        assertEquals(HostAccess.OFF, chat(a).hostAccess)
+        assertEquals(HostAccess.OFF, db.repo.getConversationById(a)?.hostAccess)
+    }
+
     private fun fixture(
         metadata: Boolean = false, policy: GoogleToolPolicy? = null, stream: Boolean = false,
         profile: ClientCompatProfile = ClientCompatProfile.DSH, block: suspend () -> Unit,
@@ -299,7 +320,7 @@ class CollaborationServiceTest {
                         ChatRequestFactory(transport, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,
-                        drafts, diagnostics = ChatDiagnostics(scope) { dir })
+                        drafts, requestHost = { grantHost(it) }, diagnostics = ChatDiagnostics(scope) { dir })
                     for ((index, id) in listOf(a, b, c).withIndex()) {
                         val chat = store.awaitLoaded().newConversation(id, roles[index].id, null, models[index].id)
                         db.repo.insertConversation(chat)

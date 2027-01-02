@@ -629,13 +629,14 @@ internal class ConversationTurnCoordinator(
             }
             warnIfToolsUnavailable(turn, conversationId)
             val executors = collaboration.executors(session, access, turn)
+            val table = session.bindDispatch(turnToken, turn.target.source, executors.tools)
             val backend = LocalModelBackendAdapter(Dispatchers.IO + session.subagents) { history ->
                 requestFactory.createAgent(
                     turn = turn,
                     messages = history,
                     processingStatus = session.processingStatus,
                     takePendingParts = session.inbox::takeNotices,
-                    executorTools = executors.tools,
+                    executorTools = table,
                     prepareContext = maintenance::prepare,
                     validateBudget = maintenance::validateBudget,
                 )
@@ -645,7 +646,7 @@ internal class ConversationTurnCoordinator(
                 diagnostic = diagnostic != null,
                 approvalHandler = if (access.canDirect) turnApprovalHandler(conversationId) else NoOpTurnApprovalHandler,
                 senderName = senderName,
-                resumeTarget = turn.resumeTarget(executors.tools),
+                resumeTarget = turn.resumeTarget(table),
                 reasoning = turn.options?.reasoning,
                 search = turn.options?.resolution?.searchPlan(),
                 onDurableStep = maintenance::onDurableStep,
