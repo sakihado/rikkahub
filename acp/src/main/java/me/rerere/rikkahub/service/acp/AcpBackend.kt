@@ -25,7 +25,7 @@ import me.rerere.rikkahub.service.TurnEvent
 import me.rerere.rikkahub.service.TurnEventSink
 
 /** Never advertise local file/terminal capabilities. Load is an acknowledgement, not a tree import. */
-internal class AcpConnection(private val wire: AcpSessionTransport) {
+class AcpConnection(private val wire: AcpSessionTransport) {
     private var supportsLoad = false
 
     suspend fun initialize() {
@@ -100,7 +100,7 @@ private suspend fun AcpSessionTransport.decline(frame: JsonObject) {
 }
 
 /** Each invocation owns its reducer and typed inbound IDs. Only this loop may answer an RPC. */
-internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: String) : TurnBackend {
+class AcpBackend internal constructor(private val wire: AcpSessionTransport, val sessionId: String) : TurnBackend {
     override suspend fun run(messages: List<UIMessage>, sink: TurnEventSink) {
         val user = messages.lastOrNull() ?: invalid()
         if (user.role != MessageRole.USER || user.parts.isEmpty() || user.parts.any { it !is UIMessagePart.Text }) {
@@ -115,6 +115,7 @@ internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: 
             }
         }
         val pending = linkedMapOf<JsonPrimitive, AcpPermission>()
+        var answer: kotlinx.coroutines.Deferred<AcpPermission.Option>? = null
         val seen = mutableSetOf<JsonPrimitive>()
         val mirror = AcpMirror()
         var done = false
@@ -122,20 +123,21 @@ internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: 
         try {
             id = wire.request("session/prompt", prompt)
             while (true) {
-                val first = pending.values.firstOrNull()
+                val first = pending.entries.firstOrNull()
                 val frame = select<JsonObject?> {
                     wire.frames.onReceive { it }
-                    first?.decision?.onAwait { option ->
+                    answer?.onAwait { option ->
+                        checkNotNull(first)
                         if (option.kind == "allow_once" || option.kind == "allow_always") {
-                            val barrier = mirror.barrier(first.toolCallId)
+                            val barrier = mirror.barrier(first.value.toolCallId)
                             sink.onEvent(TurnEvent.PreviewUpdated(barrier))
                             sink.onEvent(TurnEvent.StepCheckpointed(barrier))
                         } else if (option.kind !in setOf("reject_once", "reject_always")) invalid()
                         currentCoroutineContext().ensureActive()
                         // No suspension between claiming the ID and enqueueing its one response.
-                        pending.remove(first.rpcId)
-                        wire.send(response(first.rpcId, option))
-                        sink.onEvent(TurnEvent.RemotePermission(pending.values.firstOrNull()))
+                        pending.remove(first.key)
+                        wire.send(response(first.key, option))
+                        answer = sink.permission(pending.values.firstOrNull())
                         null
                     }
                 } ?: continue
@@ -163,10 +165,10 @@ internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: 
                         return
                     }
                     method == "$/cancel_request" && "id" !in frame -> {
-                        val cancelled = pending.remove(params?.get("id") as? JsonPrimitive ?: invalid()) ?: continue
-                        cancelled.decision.cancel()
-                        sink.onEvent(TurnEvent.RemotePermission(pending.values.firstOrNull()))
-                        wire.send(response(cancelled.rpcId, null))
+                        val rpcId = params?.get("id") as? JsonPrimitive ?: invalid()
+                        pending.remove(rpcId) ?: continue
+                        answer = sink.permission(pending.values.firstOrNull())
+                        wire.send(response(rpcId, null))
                     }
                     params == null || params.string("sessionId") != sessionId -> wire.decline(frame)
                     method == "session/update" && "id" !in frame -> {
@@ -178,10 +180,10 @@ internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: 
                         if (rpcId == JsonNull || (!rpcId.isString && rpcId.content.toLongOrNull() == null)) invalid()
                         if (!seen.add(rpcId)) continue
                         if (pending.size >= 16) invalid()
-                        val request = mirror.permission(rpcId, params)
+                        val request = mirror.permission(params)
                         pending[rpcId] = request
                         sink.onEvent(TurnEvent.PreviewUpdated(mirror.message))
-                        if (first == null) sink.onEvent(TurnEvent.RemotePermission(request))
+                        if (first == null) answer = sink.permission(request)
                     }
                     else -> wire.decline(frame)
                 }
@@ -189,8 +191,7 @@ internal class AcpBackend(private val wire: AcpSessionTransport, val sessionId: 
         } finally {
             withContext(NonCancellable) {
                 if (pending.isNotEmpty()) {
-                    pending.values.forEach { it.decision.cancel() }
-                    sink.onEvent(TurnEvent.RemotePermission(null))
+                    sink.permission(null)
                 }
                 // Bound shutdown even on a wedged or broken pipe. Discard late updates until the
                 // matching prompt reply; the host then disposes this entire connection generation.

@@ -200,9 +200,9 @@ class ConversationSessionManagerTest {
             session.setJob(active)
             val turn = session.beginReply("one", session.committed.value, Uuid.random(), null)
             val request = me.rerere.rikkahub.service.acp.AcpPermission(
-                kotlinx.serialization.json.JsonPrimitive(1), "call", "tool", "details", emptyList(),
+                "call", "tool", "details", emptyList(),
             )
-            session.offerPermission(turn, request)
+            val pending = checkNotNull(session.offerPermission(turn, request))
             session.processingStatus.value = "waiting"
             session.inbox.enqueue(listOf(UIMessagePart.Text("next")))
             val before = rig.manager.observeExecution(id).first()
@@ -213,7 +213,7 @@ class ConversationSessionManagerTest {
             assertSame(request, next.acpPermission.first())
             assertEquals("waiting", rig.manager.getProcessingStatusFlow(id).first())
             assertEquals(1, rig.manager.getInboxFlow(id).first().messages.size)
-            assertFalse(request.decision.isCompleted)
+            assertFalse(pending.isCompleted)
             assertTrue(active.isActive)
             val successor = rig.scope.launch(start = CoroutineStart.LAZY) { awaitCancellation() }
             session.setJob(successor)

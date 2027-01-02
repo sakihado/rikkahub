@@ -156,7 +156,7 @@ jobs:
         if: env.OFFLINE_E2E != 'true' && inputs.mode != 'live'
         run: |
           chmod +x gradlew
-          args=(:core:model:test :ai:engine:test :core:runtime:test :core:storage:testDebugUnitTest :ai:testDebugUnitTest :workspace:testDebugUnitTest :tools:testDebugUnitTest :app:testGithubDebugUnitTest)
+          args=(:core:model:test :ai:engine:test :core:runtime:test :core:storage:testDebugUnitTest :ai:testDebugUnitTest :workspace:testDebugUnitTest :tools:testDebugUnitTest :acp:testDebugUnitTest :app:testGithubDebugUnitTest)
           while IFS= read -r pattern || [[ -n "$pattern" ]]; do
             [[ -z "$pattern" || "$pattern" == \#* ]] && continue
             args+=(--tests "$pattern")
@@ -310,6 +310,7 @@ jobs:
             ai/engine/build/test-results/test/
             ai/build/test-results/testDebugUnitTest/
             capabilities/build/test-results/testDebugUnitTest/
+            acp/build/test-results/testDebugUnitTest/
             workspace/build/test-results/testDebugUnitTest/
             app/build/test-results/testGithubDebugUnitTest/
           if-no-files-found: ignore

@@ -21,17 +21,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.workspace.WorkspaceStdio
 
-internal enum class AcpFailure(val description: String) {
-    AUTH("ACP 未认证，请在工作区终端完成 CLI 登录后新建远端会话"),
-    VERSION("外部 Agent 不支持 ACP v1"),
-    IO("ACP 连接中断或超时，请检查工作区 /usr/local/bin/rikka-acp"),
-    PROTOCOL("ACP 消息格式无效"),
-    RESET("远端会话不可续接。已保留本地记录，请在 ACP 设置中新建远端会话"),
-    WORKSPACE("ACP 仅支持已就绪且关闭宿主访问的本地 Rootfs 工作区"),
-    TEXT("ACP 仅支持新的纯文本消息，不支持附件、续写或重新生成"),
-}
-
-internal class AcpException(val kind: AcpFailure) : Exception(kind.description)
 internal fun invalid(): Nothing = throw AcpException(AcpFailure.PROTOCOL)
 internal fun disconnected(): Nothing = throw AcpException(AcpFailure.IO)
 internal fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -46,14 +35,14 @@ internal fun rpc(method: String, params: JsonObject, id: Int? = null) = buildJso
 private const val MAX_FRAME = 2 * 1024 * 1024
 
 /** One private process per production turn. Neither pipe contents nor decoder exceptions are logged. */
-internal class AcpSessionTransport private constructor(private val process: WorkspaceStdio) {
+class AcpSessionTransport private constructor(private val process: WorkspaceStdio) {
     private data class Write(val bytes: ByteArray, val sent: CompletableDeferred<Boolean>)
 
     // These three pumps must survive caller cancellation until the cancel notification has been
     // flushed. The owner always tears them down (including blocked OS reads/writes) in finally.
     private val pumps = CoroutineScope(Dispatchers.IO)
     private val writes = Channel<Write>(4)
-    val frames = Channel<JsonObject>(8)
+    internal val frames = Channel<JsonObject>(8)
     private var nextId = 0
 
     private fun start() {
@@ -105,7 +94,7 @@ internal class AcpSessionTransport private constructor(private val process: Work
         }
     }
 
-    suspend fun send(frame: JsonObject) {
+    internal suspend fun send(frame: JsonObject) {
         val bytes = "$frame\n".encodeToByteArray()
         if (bytes.size > MAX_FRAME) invalid()
         val sent = CompletableDeferred<Boolean>()
@@ -113,7 +102,7 @@ internal class AcpSessionTransport private constructor(private val process: Work
         if (withTimeoutOrNull(5000) { sent.await() } != true) disconnected()
     }
 
-    suspend fun request(method: String, params: JsonObject): JsonPrimitive {
+    internal suspend fun request(method: String, params: JsonObject): JsonPrimitive {
         val id = nextId++
         send(rpc(method, params, id))
         return JsonPrimitive(id)

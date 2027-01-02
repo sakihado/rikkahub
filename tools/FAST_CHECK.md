@@ -18,13 +18,13 @@
 | 普通 Markdown / Kotlin 或导航表 | 普通文档只查空白；`.kt` 或导航表变动加导航检查 |
 | `tools/`、`.github/` / `web-ui/` | 前两者跑工具回归（含导航，不代替工作流语法核对）；前端跑类型与 SSE 检查 |
 | `core/model`、`ai/engine`、`core/runtime`、`ai` 或已知 Android 库源码 | 只跑改动模块单测，含改动的 `workspace`；改公共接口主动加 `--wide` |
-| `capabilities/` 的 `:tools` 实现 | 本模块 Debug 单测，改生产代码还验 App 短回归和设备测试编译、资产合并 |
+| `acp/` 的 `:acp`、`capabilities/` 的 `:tools` 实现 | 本模块 Debug 单测，改生产代码还验 App 短回归和设备测试编译、资产合并 |
 | `core/storage` 源码、测试夹具或 `schemas` | Storage 的 Debug 单测、App 短回归、设备测试编译与资产合并；历史 schema 只在 `core/storage/schemas` 维护 |
 | App 资源、Manifest / assets | 链接资源 / 合并资产，不跑 App 单测 |
 | 仅 App 单测源码或资料 | 编译单测，不猜测要执行哪些类；验证行为直接用 `app --tests` |
 | App 正式代码 | Kotlin + [本机短回归](app-smoke-tests.txt)，并编译设备测试、合并测试资产 |
 | App AndroidTest、mock、history-v1 夹具 | 编译设备测试、合并测试资产；不启动模拟器 |
-| 构建规则、未知路径或 `--wide` | 加导航、Model、Engine、Runtime、Storage、Tools、AI 单测、App 短回归、资源、设备测试编译和资产；桌面加 workspace，ARM64 可用 `FAST_CHECK_INCLUDE_WORKSPACE=1` 补上 |
+| 构建规则、未知路径或 `--wide` | 加导航、Model、Engine、Runtime、Storage、Tools、ACP、AI 单测、App 短回归、资源、设备测试编译和资产；桌面加 workspace，ARM64 可用 `FAST_CHECK_INCLUDE_WORKSPACE=1` 补上 |
 
 设备组共用测试 APK，正式 API 变动也可能破坏编译，常规 `verify` 不验它。动到共享接口、夹具或打包规则时要覆盖这个缺口，必要时另验合并产物、派对应设备组。路径选择不能推断所有调用方，也不保证能验到原生、Release 或设备行为。
 

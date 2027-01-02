@@ -83,13 +83,21 @@ class ArchitectureBoundaryTest {
 
     @Test
     fun `local and ACP turn adapters do not import persistence`() {
+        val protocol = File("../acp/src/main/java").walkTopDown().filter { it.extension == "kt" }
+        for (file in protocol) {
+            val text = file.readText()
+            for (type in listOf("ConversationSession", "ConversationStore", "ChatService", ".data.db.", ".data.repository.")) {
+                assertTrue(file.path, type !in text)
+            }
+        }
         // The host may resolve a workspace. The two protocol adapters only emit TurnEvents.
         val service = File("src/main/java/me/rerere/rikkahub/service")
         val forbidden = Regex(
             """^import\s+(androidx\.room\.|me\.rerere\.rikkahub\.data\.(db|repository)\.)""",
         )
         for (path in listOf("LocalModelBackendAdapter.kt", "acp/AcpBackend.kt")) {
-            val imports = service.resolve(path).readLines().filter { forbidden.containsMatchIn(it.trimStart()) }
+            val adapter = if (path.startsWith("acp/")) File("../acp/src/main/java/me/rerere/rikkahub/service") else service
+            val imports = adapter.resolve(path).readLines().filter { forbidden.containsMatchIn(it.trimStart()) }
             assertTrue("$path must use the host for persistence: $imports", imports.isEmpty())
         }
     }

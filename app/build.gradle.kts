@@ -179,6 +179,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     inputs.files(
         fileTree("$rootDir/core/storage/schemas") { include("**/*.json") },
         "$rootDir/core/storage/src/main/java/me/rerere/rikkahub/service/DatabaseConversationStore.kt",
+        fileTree("$rootDir/acp/src/main/java") { include("**/*.kt") },
+        fileTree("$rootDir/capabilities/src/main/java") { include("**/*.kt") },
         fileTree("src/main/java/me/rerere/rikkahub") {
             include("service/**/*.kt", "data/ai/**/*.kt", "ui/components/ai/ChatControlSheet.kt")
         },
@@ -482,6 +484,7 @@ dependencies {
     implementation(libs.ktor.serialization.kotlinx.json)
 
     implementation(project(":tools"))
+    implementation(project(":acp"))
 
     // coil
     implementation(libs.coil.compose)

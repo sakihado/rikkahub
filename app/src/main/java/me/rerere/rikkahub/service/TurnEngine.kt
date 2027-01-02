@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.service.acp.AcpPermission
 import me.rerere.rikkahub.data.model.pendingToolCalls
 import me.rerere.rikkahub.data.model.LocalReview
 import me.rerere.rikkahub.data.model.CallDecision
@@ -9,7 +10,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.AgentExecution
-import me.rerere.ai.agent.OriginalCheckpoint
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.rikkahub.data.ai.selectStep
 import me.rerere.rikkahub.data.ai.canResumeOriginal
@@ -26,42 +26,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.replyNode
-import me.rerere.rikkahub.service.acp.AcpPermission
 import kotlin.uuid.Uuid
-
-/** Structured events emitted by a [TurnBackend] and sequentially reduced into [ConversationSession]. */
-sealed interface TurnEvent {
-    data class PreviewUpdated(val message: UIMessage) : TurnEvent
-
-    /** Synchronous write-ahead persistence barrier; must commit before returning to the backend. */
-    class StepCheckpointed private constructor(
-        private val observation: UIMessage?, val originals: OriginalCheckpoint?,
-    ) : TurnEvent {
-        constructor(message: UIMessage) : this(message, null)
-        constructor(facts: OriginalCheckpoint) : this(null, facts)
-        val message get() = checkNotNull(observation)
-    }
-
-    data class RemotePermission(val request: AcpPermission?) : TurnEvent
-
-    data class Retrying(val attempt: RetryAttempt) : TurnEvent
-
-    data class Finished(
-        val message: UIMessage,
-        val reason: AgentFinishReason,
-        val availableToolNames: Set<String> = emptySet(),
-    ) : TurnEvent
-}
-
-interface TurnEventSink {
-    val execution: AgentExecution? get() = null
-    fun onProgress(progress: AgentProgress) {}
-    suspend fun onEvent(event: TurnEvent)
-}
-
-fun interface TurnBackend {
-    suspend fun run(messages: List<UIMessage>, sink: TurnEventSink)
-}
 
 sealed interface TurnOutcome {
     sealed interface Settled : TurnOutcome
@@ -319,6 +284,7 @@ internal class TurnEngine(
                     } else null
                     val sink = object : TurnEventSink {
                         override val execution = original
+                        override fun permission(request: AcpPermission?) = session.offerPermission(reply, request)
                         override fun onProgress(progress: AgentProgress) {
                             stage = progress.name.lowercase()
                             callbacks.onProgress(turnId, progress, stage)
@@ -337,8 +303,6 @@ internal class TurnEngine(
                                         session.checkpoint(reply, checkNotNull(event.originals), prepared.onDurableStep)
                                     } else session.checkpointRemote(reply, event.message, prepared.onRemoteCheckpoint)
                                 }
-
-                                is TurnEvent.RemotePermission -> session.offerPermission(reply, event.request)
 
                                 is TurnEvent.Retrying -> {
                                     callbacks.onRetrying(turnId, event.attempt)

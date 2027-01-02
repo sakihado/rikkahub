@@ -85,20 +85,20 @@ class AcpBackendTest {
         val cleared = CompletableDeferred<Unit>()
         var localExecutions = 0
         var barriers = 0
+        val review = me.rerere.rikkahub.service.acp.AcpReview()
+        override fun permission(request: AcpPermission?) = review.offer(request).also {
+            if (request == null) cleared.complete(Unit) else {
+                card.complete(request)
+                if (choose != null) {
+                    val option = request.options.single { it.kind == choose }
+                    assertFalse(review.select(request, option.copy()))
+                    assertTrue(review.select(request, option))
+                    assertFalse(review.select(request, option))
+                }
+            }
+        }
         override suspend fun onEvent(event: TurnEvent) {
             when (event) {
-                is TurnEvent.RemotePermission -> {
-                    val request = event.request
-                    if (request == null) cleared.complete(Unit) else {
-                        card.complete(request)
-                        if (choose != null) {
-                            val option = request.options.single { it.kind == choose }
-                            assertFalse(request.select(option.copy()))
-                            assertTrue(request.select(option))
-                            assertFalse(request.select(option))
-                        }
-                    }
-                }
                 is TurnEvent.Finished -> answers += event.message
                 is TurnEvent.PreviewUpdated -> visible += event.message
                 is TurnEvent.StepCheckpointed -> {
@@ -228,7 +228,7 @@ class AcpBackendTest {
                     pipe.emit("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t-1","title":"changed","status":"in_progress"}}}""")
                     pipe.emit("""{"jsonrpc":"2.0","method":"$/cancel_request","params":{"id":"rpc-6"}}""")
                     sink.cleared.await()
-                    assertFalse(stale.select(stale.options.first()))
+                    assertFalse(sink.review.select(stale, stale.options.first()))
                     running.join()
                 }
             }
@@ -255,7 +255,7 @@ class AcpBackendTest {
                     coroutineScope {
                         val turn = launch { backend.run(input, sink) }
                         val card = sink.card.await()
-                        val click = async(Dispatchers.Default) { card.select(card.options.first()) }
+                        val click = async(Dispatchers.Default) { sink.review.select(card, card.options.first()) }
                         turn.cancelAndJoin()
                         click.await()
                     }

@@ -354,7 +354,7 @@ class ConversationSession(
             target != null && !updated.owns(target))
         if (invalidated) {
             if (acp != null) getJob()?.cancel()
-            remotePermission.value = null
+            clearPermission()
             _liveSupplementStep.value = null
             activeReply = null
         }
@@ -383,23 +383,32 @@ class ConversationSession(
         return committed.value
     }
 
+    private val review = me.rerere.rikkahub.service.acp.AcpReview()
     private val remotePermission = MutableStateFlow<AcpPermission?>(null)
     internal val acpPermission = remotePermission.asStateFlow()
 
+    private fun clearPermission() {
+        review.offer(null)
+        remotePermission.value = null
+    }
+
     @Synchronized
-    internal fun offerPermission(turn: ReplyTurn, request: AcpPermission?) {
-        if (activeReply === turn) remotePermission.value = request
+    internal fun offerPermission(turn: ReplyTurn, request: AcpPermission?): kotlinx.coroutines.Deferred<AcpPermission.Option>? {
+        if (activeReply !== turn) return null
+        val answer = review.offer(request)
+        remotePermission.value = request
+        return answer
     }
 
     @Synchronized
     internal fun stopPermission(request: AcpPermission): List<Job> {
-        if (remotePermission.value !== request || request.decision.isCompleted) return emptyList()
+        if (remotePermission.value !== request || !review.pending(request)) return emptyList()
         return stop(activeReply?.takeUnless { it.settled }?.slot ?: return emptyList())
     }
 
     @Synchronized
     internal fun selectPermission(request: AcpPermission, option: AcpPermission.Option): Boolean =
-        remotePermission.value === request && activeReply?.settled == false && request.select(option)
+        remotePermission.value === request && activeReply?.settled == false && review.select(request, option)
 
     @Synchronized
     internal fun resetReplyId(resumeId: Uuid? = null) {
@@ -624,7 +633,7 @@ class ConversationSession(
         if (!terminal) check(preview.value?.message == message) { "Checkpoint differs from the latest agent event" }
         val next = record(committed.value)
         check(next.id == id && next.messageNodes.single { it.id == turn.nodeId }.selectedId == message.id)
-        if (terminal) remotePermission.value = null
+        if (terminal) clearPermission()
         turn.settled = terminal
         publishCommitted(next, clearPreview = true)
     }
@@ -1000,7 +1009,7 @@ class ConversationSession(
                 synchronized(this) {
                     inMemoryRemoved = RemovedConversationReferences()
                     activeReply = null
-                    remotePermission.value = null
+                    clearPermission()
                     _liveSupplementStep.value = null
                     baseVersion++
                     incarnation++
@@ -1030,7 +1039,7 @@ class ConversationSession(
             if (activeReply !== turn) return@tryUpdate null
             check(turn == null || turn.settled) { "Unsettled reply" }
             activeReply = null
-            remotePermission.value = null
+            clearPermission()
             _liveSupplementStep.value = null
             current.copy(updateAt = Instant.now())
         } ?: return@withContext committed.value

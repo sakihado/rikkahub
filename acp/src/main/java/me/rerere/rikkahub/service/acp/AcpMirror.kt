@@ -1,19 +1,9 @@
 package me.rerere.rikkahub.service.acp
 
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.HistoryCandidate
-import me.rerere.rikkahub.data.model.RemoteObservation
-import me.rerere.rikkahub.data.model.addCandidate
-import me.rerere.rikkahub.data.model.remoteTranscript
-import me.rerere.rikkahub.data.model.selectedCandidate
-import me.rerere.rikkahub.data.ai.changeCandidate
-import kotlin.uuid.Uuid
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
@@ -23,20 +13,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
 import kotlin.time.Clock
-
-/** A capability for this exact request, never serialized, never looked up by tool name or call id. */
-class AcpPermission internal constructor(
-    internal val rpcId: JsonPrimitive,
-    val toolCallId: String,
-    val title: String,
-    val detail: String,
-    val options: List<Option>,
-) {
-    data class Option(val id: String, val kind: String, val name: String)
-
-    internal val decision = CompletableDeferred<Option>()
-    internal fun select(option: Option): Boolean = options.any { it === option } && decision.complete(option)
-}
 
 internal class AcpMirror {
     var message = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), stopReason = AssistantStopReason.RUNNING)
@@ -101,14 +77,14 @@ internal class AcpMirror {
         return mirror
     }
 
-    fun permission(id: JsonPrimitive, params: JsonObject): AcpPermission {
+    fun permission(params: JsonObject): AcpPermission {
         val call = tool(params["toolCall"] as? JsonObject ?: invalid())
         val options = (params["options"] as? JsonArray ?: invalid()).map {
             val option = it as? JsonObject ?: invalid()
             AcpPermission.Option(option.required("optionId"), option.required("kind"), option.required("name"))
         }
         if (options.isEmpty() || options.distinctBy { it.id }.size != options.size) invalid()
-        return AcpPermission(id, call.toolCallId, call.toolName, details[call.toolCallId].orEmpty(), options)
+        return AcpPermission(call.toolCallId, call.toolName, details[call.toolCallId].orEmpty(), options)
     }
 
     fun barrier(id: String): UIMessage {
@@ -124,18 +100,4 @@ internal class AcpMirror {
         committedPartCount = message.parts.size,
         stopReason = reason,
     )
-}
-
-/** The remote mirror may refine a previously observed tool. Keep the old permission fence intact. */
-internal fun Conversation.observeRemote(nodeId: Uuid, mirror: UIMessage): Conversation {
-    check(config?.acp != null)
-    val previous = messageNodes.singleOrNull { it.id == nodeId }?.selectedCandidate
-    check(previous == null || previous.id == mirror.id)
-    val old = previous?.remoteTranscript()?.parts.orEmpty()
-    require(mirror.parts.size >= old.size)
-    val changes = mirror.parts.indices.filter { old.getOrNull(it) != mirror.parts[it] }.associateWith { mirror.parts[it] }
-    val delta = RemoteObservation(changes, mirror.createdAt, mirror.finishedAt, mirror.stopReason)
-    return if (previous == null) {
-        addCandidate(nodeId, HistoryCandidate.answer(messageNodes.last().selectedId, mirror.id).append(delta))
-    } else changeCandidate(nodeId) { it.append(delta) }
 }

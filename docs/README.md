@@ -54,7 +54,7 @@
 | 并行评测 · `test/context-eval` | [C07.1D 测试分支接手](references/context-strategy-evaluation.md#测试分支接手) · 从 D0 题目和判分复核开始，后续真实对照、历史施工盲测与 T5 不阻塞主线。独立工作树，真实调用和源码外发另行授权；[正确性问题回主线](context-management-design.md#并行约定)。 |
 | P2 会话入口与界面接入 | [K07 收拢入口](core-decoupling-design.md#k07-收敛会话入口与状态所有权) → [K07.1 普通排队持久化与手动恢复](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) → K08–[K09](core-decoupling-design.md#k09-拆开-web诊断和会话业务) 现有界面与跨端接入已验收 |
 | P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：D05 已整体验收。K14 后复查保留首版，真实协作试用另行授权 |
-| P3–P5 内核定型与独立化 | [K10–K13 会话状态与持久化](core-decoupling-design.md#k10-定型会话状态转换与提交确认)（P3 已独立验收）→ [K14–K17 执行与能力边界](core-decoupling-design.md#k14-明确执行归属与派发资格)（P4 停在 K17，待独立审阅）→ [K18–K21 宿主剥离与整体复核](core-decoupling-design.md#k18-分离现有-acp-适配)。[S0](core-decoupling-design.md#s0-工作归属核对) 随批核对，不提前实施 [S1、S2](core-decoupling-design.md#内核独立化后的工作作用域) |
+| P3–P5 内核定型与独立化 | [K10–K13 会话状态与持久化](core-decoupling-design.md#k10-定型会话状态转换与提交确认)（P3 已独立验收）→ [K14–K17 执行与能力边界](core-decoupling-design.md#k14-明确执行归属与派发资格)（P4 含 K17 返工已主审通过，`803f5fa4`）→ [K18–K21 宿主剥离与整体复核](core-decoupling-design.md#k18-分离现有-acp-适配)。[S0](core-decoupling-design.md#s0-工作归属核对) 随批核对，不提前实施 [S1、S2](core-decoupling-design.md#内核独立化后的工作作用域) |
 | 独立专项 · Google 模型搜索 | [G04 已验收，G05–G06 待交付复核](google-search-design.md#施工地图)。[使用方式](mechanisms/provider.md#google-搜索与函数工具如何配合)。单独授权，注意[与内核工程的分界](google-search-design.md#与内核工程的分界)。 |
 | 独立专项 | 上游两批已集成，保留回归范围：[A 稳定性](upstream-stability-fixes.md#a-稳定性)（保库、Diff、临时目录）与 [B 使用体验](upstream-stability-fixes.md#b-使用体验)（工作区文件、HTTP/1.1、键盘、小数点） |
 | 未排期事项 | [项目待办](todo.md)：记录需求、缺陷、工程改进与探索，查等待条件和专项入口 |
