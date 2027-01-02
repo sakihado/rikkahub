@@ -10,7 +10,7 @@
 | 怎样做一版可以试的交互 | [试用任务与观察方法](references/frontend-interaction.md) | 可以写独立原型。只做原型时不查现有页面、组件、机制或旧施工方案。 |
 | 当初为什么这样选，定下来的理由放哪里 | [定案时保存设计意图](#定案时保存设计意图)、相关规则旁的说明 | 核对已有取舍时看适用条件和反例；探索新方案仍先独立设计。 |
 | 这版方案能否落地 | [架构](architecture.md)、相关[机制](#现行机制与诊断)；交互另看[现状核对](references/frontend-baseline.md) | 带着要验证的问题查真实路径，说明可复用之处、差距与代价，不因实现困难自行降低目标。 |
-| 现在有没有、为什么失败、怎样改代码 | [现行机制](#现行机制与诊断)、[工程入口](#开发参考) | 直接查版本、调用方与测试；行为已定的施工按[路线和停点](#施工与待办)接续。 |
+| 现在有没有、为什么失败、怎样改代码 | [现行机制](#现行机制与诊断)、[工程入口](#开发参考) | 直接查版本、调用方与测试；已定事项看[专项或待办](#施工与待办)，按授权范围和停点接续。 |
 | 想留到以后做，或接手一项待办 | [项目待办](todo.md)中对应场景 | 只记事时查重后停。接手设计先看需求和已定取舍，代码线索留到核对时用。 |
 | 做完了吗，是否可以撤下计划 | 原始使用场景、已确认取舍、计划验收目标 | 对照真实结果和证据，再看施工说明。区分计划完成、用户问题解决与未验部分。 |
 
@@ -38,26 +38,21 @@
 | 哪些操作会调用模型，为什么没有自动压缩 | [主动交接](mechanisms/context.md#主-agent-主动交接) · [手动维护](mechanisms/context.md#手动维护) · [规划规则](mechanisms/context.md#规划规则) |
 | 怎样核对旧证据，估算能否沿用上一步用量 | [历史回读](mechanisms/context.md#回读原始证据) · [请求预算与用量](mechanisms/context.md#请求预算与用量) |
 | 工作目录是否等于访问范围，停止生成会不会停止命令 | [环境、位置和权限](mechanisms/workspace.md#先分清环境位置和权限) · [终止后台命令](mechanisms/workspace.md#停止回答与终止命令) |
+| 委派给另一会话、接收回报或撤销协作 | [授权和接收](mechanisms/execution.md#已有会话间的授权与接收) · [结果回报与停止](mechanisms/execution.md#结果回报后台等待与停止) |
 | 如何在授权范围内检查另一会话的状态、请求和执行结果 | [跨对话调试](conversation-debugging.md) · [请求结构与单次导出](conversation-debugging.md#请求结构与导出不是同一权限) |
 
 ## 施工与待办
 
-接手时核对当前代码和测试，按指定范围和停点施工。
+**产品内核独立化已在 K21 通过整体验收（`575eb030`）。** 查职责看[模块与依赖](architecture.md#3-逻辑协作与编译依赖)，复验看[内核与宿主的分层样本](references/chat-generation-pipeline.md#如何分层复验)。本次覆盖离线内核、App 集成和模拟器，不含真实供应商调用、真实 ACP 跨端交接或日用库覆盖升级，不改变[产品阶段](product.md#当前阶段与工程尺度)。
 
-| 用途 | 文档 |
+| 需要接续什么 | 入口与边界 |
 | --- | --- |
-| 整体施工路线 | [产品内核独立化](core-decoupling-design.md)：模块职责、依赖方向、兼容约束和 K 系列批次 |
-| P2 首个子里程碑（已验收） | [K06A–D 会话独立化](core-decoupling-design.md#k06-会话独立化与-runtime-配置契约)：旧配置兼容、执行解耦、预设应用与文件夹简化 |
-| P2 主会话计量 | [C01 已实施，含修正与基线](context-management-design.md#c01-让实际请求和空闲预览有可替换的计量入口)。接续顺序见[施工地图](core-decoupling-design.md#施工地图)，不从 C01 直跳 C02 |
-| P2 消息与执行历史 | [H01–H05 消息 v2](message-history-design.md#施工地图)：按原件保存历史、接通[执行中补充](message-history-design.md#执行中补充)与各端投影，[一次性导入旧会话](message-history-design.md#旧数据的一次性取舍)。已整体验收，已回到[主会话上下文专项](context-management-design.md#施工地图) |
-| P2 主会话上下文 · `main` | [专项施工地图](context-management-design.md#施工地图) · C01–C10（含 C05.1、C07.1E）已[整体验收](context-management-design.md#c10-手动整理与整体收官)。 |
-| 并行评测 · `test/context-eval` | [C07.1D 测试分支接手](references/context-strategy-evaluation.md#测试分支接手) · 从 D0 题目和判分复核开始，后续真实对照、历史施工盲测与 T5 不阻塞主线。独立工作树，真实调用和源码外发另行授权；[正确性问题回主线](context-management-design.md#并行约定)。 |
-| P2 会话入口与界面接入 | [K07 收拢入口](core-decoupling-design.md#k07-收敛会话入口与状态所有权) → [K07.1 普通排队持久化与手动恢复](core-decoupling-design.md#k071-普通排队输入的可靠保存与恢复) → K08–[K09](core-decoupling-design.md#k09-拆开-web诊断和会话业务) 现有界面与跨端接入已验收 |
-| P2 会话协作 | [D01–D05 会话委派](session-collaboration-design.md#施工地图)：D05 已整体验收。K14 后复查保留首版，真实协作试用另行授权 |
-| P3–P5 内核定型与独立化 | [K10–K13 会话状态与持久化](core-decoupling-design.md#k10-定型会话状态转换与提交确认)（P3 已独立验收）→ [K14–K17 执行与能力边界](core-decoupling-design.md#k14-明确执行归属与派发资格)（P4 含 K17 返工已主审通过，`803f5fa4`）→ [K18–K21 宿主剥离与整体复核](core-decoupling-design.md#k18-分离现有-acp-适配)（P5 停在 K21，待主审整体验收）。[S0](core-decoupling-design.md#s0-工作归属核对) 随批核对，不提前实施 [S1、S2](core-decoupling-design.md#内核独立化后的工作作用域) |
-| 独立专项 · Google 模型搜索 | [G04 已验收，G05–G06 待交付复核](google-search-design.md#施工地图)。[使用方式](mechanisms/provider.md#google-搜索与函数工具如何配合)。单独授权，注意[与内核工程的分界](google-search-design.md#与内核工程的分界)。 |
-| 独立专项 | 上游两批已集成，保留回归范围：[A 稳定性](upstream-stability-fixes.md#a-稳定性)（保库、Diff、临时目录）与 [B 使用体验](upstream-stability-fixes.md#b-使用体验)（工作区文件、HTTP/1.1、键盘、小数点） |
-| 未排期事项 | [项目待办](todo.md)：记录需求、缺陷、工程改进与探索，查等待条件和专项入口 |
+| 工作作用域 | 已能[追溯原件来源与使用](mechanisms/context.md#追溯产生来源与实际使用)（S0）。[S1 显式工作归属](todo.md#需求-s1-显式工作归属)未排期，[S2 按工作整理](todo.md#探索-s2-按工作作用域整理上下文)等 S1 后再评估。 |
+| 其他需求和工程事项 | [项目待办](todo.md)按下一步分组。[委托总预算](todo.md#需求-一次委托的总用量与预算控制)、[子任务整理](todo-subagent-context.md)和[平台增强](todo.md#需求-android-平台增强能力独立管理)均可单独评估，未自动排期。 |
+| Google 模型搜索 | [G04 已验收，G05–G06 待专项交付复核](google-search-design.md#施工地图)。[当前用法](mechanisms/provider.md#google-搜索与函数工具如何配合)与[集成边界](google-search-design.md#与内核工程的分界)。 |
+| 上下文评测 | [C07.1D 测试分支](references/context-strategy-evaluation.md#测试分支接手)从 D0 题目和判分复核开始。使用独立工作树；真实调用和源码外发另行授权，[正确性问题回主线](context-management-design.md#并行约定)。 |
+
+已验收专项只在追查取舍或复验时回看：[消息 v2 导入](message-history-design.md#旧数据的一次性取舍)、[主会话上下文与评测基线](context-management-design.md#施工地图)、[会话协作与撤权](session-collaboration-design.md#施工地图)、[上游稳定性和体验修复](upstream-stability-fixes.md)。旧批次顺序不作为当前施工指令。
 
 ## 开发参考
 

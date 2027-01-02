@@ -1,6 +1,6 @@
 # 上游专项：稳定性修复与使用体验
 
-**两批已统一集成。** A `545045af`、B `fe3ec6a5` 从 `bd6f384c` 分开施工，在 C01 后合并返修。以下保留对照提交、取舍和回归场景，不是新的施工任务。不改变 K/C/D 的施工顺序。
+**两批已统一集成。** A `545045af`、B `fe3ec6a5` 从 `bd6f384c` 分开施工，在 C01 后合并返修。以下保留对照提交、取舍和回归场景，不是新的施工任务。
 
 原核对基线为本分支 `21e05407`、上游 `a8857476`。仅按实际入口适配相关修复，不整合上游分支，不改变会话提交、持久化格式、授权或执行契约。
 
@@ -62,4 +62,4 @@
 
 ## 回归检查
 
-按[检查约定](../tools/FAST_CHECK.md)在集成树执行 `FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push --wide`，另跑 `./tools/fast-check.sh :ui:testDebugUnitTest`。保库与文件目标测试已纳入 CI 的 App 核心组。K12 若移动数据库入口，应复核保护仍接在实际工厂上。宿主文件系统、回调替身和内嵌 SSH 服务不能代替 Android 实机和外部主机验证。
+按[检查约定](../tools/FAST_CHECK.md)在集成树执行 `FAST_CHECK_INCLUDE_WORKSPACE=1 ./tools/fast-check.sh pre-push --wide`，另跑 `./tools/fast-check.sh :ui:testDebugUnitTest`。保库与文件目标测试已纳入 CI 的 App 核心组。Room 已迁入 `:core:storage`，沿 `AppDatabaseFactory` 核对正常打开与备份校验的损坏保护。宿主文件系统、回调替身和内嵌 SSH 服务不能代替 Android 实机和外部主机验证。

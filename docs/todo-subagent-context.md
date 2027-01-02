@@ -1,12 +1,12 @@
 # TODO · M10 子 Agent 的预算与上下文整理
 
-**状态：待做，先等核心架构解耦。** 仅保留需求与验收，不要求重构时提前建接口。接手时按 `AGENTS.md` 和实际代码定位新入口，不需要旧施工总纲或聊天记录。
+**状态：可评估，未排期。** 既有子任务循环已经在 `:core:runtime`，无需等待内核迁移或显式工作作用域。本项只处理一次子任务内部的预算与收尾，区别于[跨会话委托总预算](todo.md#需求-一次委托的总用量与预算控制)。
 
 ## 要解决的场景
 
 主 Agent 委派一个跨文件调查。子任务读了几个大文件，各次请求都能装下，却很快以 `Context or token budget reached` 停止，连已经查到的结论也没机会交回。希望在既有授权和开销边界内，优先留住有关证据和一次收尾机会，而不是简单提高上限。
 
-当前起点：`SubagentRuntime.Child.prepareStep/finishStep`、`RunLimits`、`ChildAccess` 和 `collectEvidence`。`estimatedTokens = 48_000` 是每次启动的累计估算额度，不是单次模型窗口。每步先扣完整预计输入和输出预留，已有文件分页、搜索摘录及结果来源采集。改动前核对解耦后的实际归属。
+从 `:core:runtime` 的 `data/ai/subagent/` 查 `SubagentRuntime.Child.prepareStep/finishStep`、`RunLimits`、`ChildAccess` 和 `collectEvidence`。`estimatedTokens = 48_000` 是每次启动的累计估算额度，不是单次模型窗口。每步先扣完整预计输入和输出预留，已有文件分页、搜索摘录及结果来源采集。
 
 ## 待办
 

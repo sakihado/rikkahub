@@ -1,6 +1,6 @@
 # 消息生成链路：从哪里开始读
 
-这是主线代码索引，不是施工顺序。`service/` 和 `data/ai/` 的会话业务在 `core/runtime/src/main/kotlin/me/rerere/rikkahub/`，Android 适配在 `app/src/main/java/me/rerere/rikkahub/`。同包不是共享源码，跨模块按符号定位。查行为见[执行、工具与恢复](../mechanisms/execution.md)和[模型、渠道与跨模型接手](../mechanisms/provider.md)，查迁移范围见[内核路线](../core-decoupling-design.md)。
+这是主线代码索引，不是施工顺序。`service/` 和 `data/ai/` 的会话业务在 `core/runtime/src/main/kotlin/me/rerere/rikkahub/`，Android 适配在 `app/src/main/java/me/rerere/rikkahub/`。同包不是共享源码，跨模块按符号定位。查行为见[执行、工具与恢复](../mechanisms/execution.md)和[模型、渠道与跨模型接手](../mechanisms/provider.md)，查模块分工见[编译依赖](../architecture.md#3-逻辑协作与编译依赖)，查验证入口见[分层复验](#如何分层复验)。
 
 | 要追的问题 | 起点 |
 | --- | --- |
@@ -34,8 +34,10 @@
 
 ## 如何分层复验
 
-- 单独执行 `./gradlew --no-daemon :core:runtime:test --rerun`。`RuntimeServiceTest` 经 `perform`、预览、审批、队列与协作入口发起，替换模型网络、存储和系统效果，捕获实际交给模型的请求；不用页面、App 或测试版调度器。它不能证明 SQL 的事务性或具体渠道的编码。
-- App 的 `CollaborationServiceTest` 对照真实装配、SQLite 和 HTTP 拦截，`SessionCollaborationTest` 用 `prepareClientTurn` 复验精确故障点；`OriginalHistoryTest` 核对重新打开、分叉和版本原件。`LegacyRows` 只对照旧行及 C01 冻结载荷，不能用它证明现行开轮和审批。协议编码对照 `ProtocolReplayBudgetTest`，设备专项另见[验收选择](../../tools/FAST_CHECK.md#业务验收选择)。
+- **内核**：用 `./tools/fast-check.sh :core:runtime:test --rerun`，核对 `:core:runtime:test` 实际执行、XML 无漏项、任务中没有 `:app:`。`RuntimeServiceTest` 从正式会话操作、预览、审批、队列和委派入口驱动，替换网络、存储和系统效果，不替换调度、选材和提交决定。
+- **跨轮对照**：让 A 并行读取时收到补充，另排一条消息并改选 B。核对 A 重试不改投，补充只记一次；中断重开队列暂停，显式由 B 接手不沿用旧授权，手动恢复队列不重放。对照旧批次的自动引用与用户固定内容，检查 B 实际收到什么、原文能否按版本回读，不只看气泡。
+- **App 集成**：`CollaborationServiceTest` 对照真实装配、SQLite 和 HTTP 拦截，`SessionCollaborationTest` 用 `prepareClientTurn` 复验精确故障点。委派报告经整理、换模、重开和分叉仍是证据，不变成用户指令或新授权。`OriginalHistoryTest` 核对分叉和重开后的原件版本。
+- **协议与设备**：协议编码看 `ProtocolReplayBudgetTest`，设备专项见[验收选择](../../tools/FAST_CHECK.md#业务验收选择)。`LegacyRows` 只对照旧行及 C01 冻结载荷，不能用它证明现行开轮和审批。
 
 ## 换模后继续同一条回复
 
@@ -60,6 +62,6 @@
 | Google 输入与恢复 | `SettingsStoreTest` 对照旧设置、模型覆盖、备份暂存应用与重开；`ChatSendControllerTest`、`ConversationStreamTest`、`WebSettingsTest` 检查仅搜索、同版本刷新和诊断白名单。`ConversationCheckpointPersistenceTest` 验排队事务与重开。 |
 | Google 搜索与函数 | `ToolResolutionTest`、`GoogleToolCombinationTest` 对照无函数、两种传输、第二包与签名。`CollaborationServiceTest` 的 G06 九组在普通、Antigravity、DSH 各切三种组合，从 Android 发送决策和 Web 消息映射进入 `ChatService`，检查 HTTP、来源、审批、文件、落库及用量；同类另验无来源、隔离、撤权、停止迟到和重试。替换的是外部模型与工具环境，不代替 UI 操作、设备或真实渠道验收。 |
 | 回放与体积 | `ProtocolReplayBudgetTest`、`ReplayContinuityTest`、`GoogleRequestBudgetTest`：同协议不同渠道 A → B → B → A，检查私有材料、证据配对和最终报文的体积变化。 |
-| 中断、重开与换目标 | `OriginalTurnTest` 走正式 `TurnEngine.runTurn` 和文件 SQLite，核对手动接手、审批、反序回执和重新生成；`AcpTurnHostTest` 走原生观察。`TurnEngineTest` 中 `selected channel drives send …` 与 `approving regenerated history …` 直接走正式执行器，检查 A → B → 重开 → A 的 HTTP 请求、未知结果不重派及历史候选的输入前缀。标为 `runBaseline` 的旧协议对照不代替当前会话验收。 |
+| 中断、重开与换目标 | `OriginalTurnTest` 走正式 `TurnEngine.runTurn` 和文件 SQLite，核对手动接手、审批、反序回执和重新生成；`AcpTurnHostTest` 走原生观察。`TurnEngineTest` 中 `selected channel drives send …` 与 `approving regenerated history …` 直接走正式执行器，检查 A → B → 重开 → A 的 HTTP 请求、未知结果不重派及历史候选的输入前缀。审批拒写后再处理同批另一项，见 `CollaborationServiceTest` 的 `failedApprovalSiblingAllowed` / `failedApprovalSiblingDenied`；失败的决定不能被带回。 |
 | 计量与恢复基线 | [C01 合成回放](../../app/src/test/resources/context-c01-baseline/README.md)、`RequestMeterTest`、`RequestPreparationTest`、`ClaudeHistoryMeterTest`：分开完整请求、无工具摘要和空闲历史。`GenerationDispatchTest` 验证流式拒绝与状态码。 |
 | 存储与观察入口 | `OriginalHistoryTest`、`OriginalTurnTest`、`ConversationStreamTest`、`WebSettingsTest`：核对落盘失败、提示刷新和字段白名单。原生续接另看 `AcpBackendTest`，离线样本不代表已验证真实外部 CLI。 |
