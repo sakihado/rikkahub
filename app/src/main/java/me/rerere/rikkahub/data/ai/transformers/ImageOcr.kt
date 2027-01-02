@@ -4,7 +4,7 @@ import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.ProviderManager
+import me.rerere.rikkahub.data.ai.Models
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -16,7 +16,7 @@ import me.rerere.rikkahub.data.ai.UsageTag
 internal class ImageOcr(
     private val selected: LocalExecutionTarget?,
     private val prompt: String,
-    private val providers: ProviderManager,
+    private val providers: Models,
     private val usage: UsageRecorder,
     private val current: () -> LocalExecutionTarget?,
 ) {
@@ -27,7 +27,7 @@ internal class ImageOcr(
         if (!valid()) return "[Image]"
         val providerSetting = target.setting
         val provider = usage.wrap(
-            providers.getProviderByType(providerSetting),
+            providers(providerSetting),
             UsageTag(UsageSource.OCR),
         )
         val result = withContext(GenerationBinding { check(valid()) { "OCR authorization changed" } }) {

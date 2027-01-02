@@ -20,6 +20,7 @@ import me.rerere.rikkahub.service.withSupplementalPrompt
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.chatParams
+import me.rerere.rikkahub.data.ai.androidPrompt
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.tools.searchTools
@@ -203,7 +204,7 @@ class ConversationConfigTest {
         }
         suspend fun input(chat: Conversation): String {
             val scope = LocalTurnScope(s.localResources(chat), chat)
-            val compiler = PromptCompiler(scope.systemPrompt("Kai"), null, null, TurnAttachments(
+            val compiler = PromptCompiler(scope.run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) }, null, null, TurnAttachments(
                 scope.binding.target.capabilities, render = { _, _, _, _ -> error("no documents") }, ocr = { error("no images") },
             ))
             val request = compiler.compile(ContextProjection(ContextHistory(chat)), scope.binding.params(), null)
@@ -239,9 +240,9 @@ class ConversationConfigTest {
             assertNull(switched.dataScopeId)
             if (chat === hidden) {
                 assertEquals("archived", switched.customSystemPrompt)
-                assertEquals("template Second", LocalTurnScope(s.localResources(switched), switched).systemPrompt("Kai"))
+                assertEquals("template Second", LocalTurnScope(s.localResources(switched), switched).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) })
                 val enabled = switched.withCustomPrompt(s, "archived")
-                assertEquals("archived", LocalTurnScope(s.localResources(enabled), enabled).systemPrompt("Kai"))
+                assertEquals("archived", LocalTurnScope(s.localResources(enabled), enabled).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) })
             } else {
                 val expected = if (chat === manual) "mine Model B" else "template Second"
                 assertEquals("$expected\n\nproject", input(switched))

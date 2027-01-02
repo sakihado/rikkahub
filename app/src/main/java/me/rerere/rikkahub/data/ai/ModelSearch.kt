@@ -15,7 +15,6 @@ import me.rerere.ai.core.typedTool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.Modality
-import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
@@ -41,7 +40,7 @@ internal fun modelSearchTool(
     chat: Conversation,
     live: LiveTurn,
     owns: (LocalInvocation, String, ExecutionSource) -> Boolean,
-    providers: ProviderManager,
+    providers: Models,
     recorder: UsageRecorder,
     meter: RequestMeter,
 ): Tool {
@@ -78,7 +77,7 @@ internal fun modelSearchTool(
             check(owns(call, binding, target.source) && allowed()) { "Search authorization changed" }
             prepared.budget.requireDispatch(meter.files, live().second.contextState.policy.strictInputTokens)
         }
-        val provider = recorder.wrap(providers.getProviderByType(setting),
+        val provider = recorder.wrap(providers(setting),
             UsageTag(UsageSource.MODEL_SEARCH, chat.assistantId, chat.id))
         verify()
         val result = beforeToolEffect("Model search request failed; no verified result.") {

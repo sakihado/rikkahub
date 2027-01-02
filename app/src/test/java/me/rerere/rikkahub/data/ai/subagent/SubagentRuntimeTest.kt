@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.subagent
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.liveTurn
 import me.rerere.rikkahub.service.Choice
@@ -41,7 +42,6 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
-import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.context.conversationHandoff
@@ -168,7 +168,7 @@ class SubagentRuntimeTest {
                 else -> reply(text("<think>hidden</think>findings"))
             }
         }
-        val result = runTask(explore, script = UsageRecorder(dao, this).wrap(
+        val result = runTask(explore, script = usageStorage(dao, this).wrap(
             script, UsageTag(UsageSource.SUBAGENT, parent.assistantId, parent.id),
         ))
         yield()

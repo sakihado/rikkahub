@@ -1,29 +1,22 @@
 package me.rerere.rikkahub.data.ai
 
-import android.util.Log
-import kotlinx.coroutines.CoroutineScope
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.currentCoroutineContext
-import me.rerere.ai.provider.GenerationBinding
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
+import me.rerere.ai.provider.GenerationBinding
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.HttpException
 import me.rerere.rikkahub.data.ai.context.AttemptPrices
 import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.context.ResearchStage
-import me.rerere.ai.util.HttpException
-import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
-import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
-import kotlin.uuid.Uuid
-
-private const val TAG = "UsageRecorder"
 
 /** 用量从哪类请求来，按名称存进 usage_record.source */
 enum class UsageSource {
@@ -45,15 +38,9 @@ data class UsageTag(
     val conversationId: Uuid? = null,
 )
 
-/**
- * 把每次模型请求的 usage 写进 usage_record。
- *
- * 发起请求的地方用 [wrap] 包一层 provider，每次 generateText / streamText 结束时记一行；
- * 重试的每次尝试都是独立的请求，各记各的。写库在 [scope] 里异步进行，失败只打日志，不影响请求本身。
- */
+/** Per-attempt observation is independent of the persistence adapter and optional journal. */
 class UsageRecorder(
-    private val dao: UsageRecordDAO,
-    private val scope: CoroutineScope,
+    private val record: suspend (UsageTag, ProviderSetting, TextGenerationParams, TokenUsage) -> Unit,
 ) {
     fun <T : ProviderSetting> wrap(
         provider: Provider<T>, tag: UsageTag, prices: AttemptPrices? = null,
@@ -62,30 +49,6 @@ class UsageRecorder(
     internal fun <T : ProviderSetting> wrap(
         provider: Provider<T>, tag: UsageTag, prices: AttemptPrices, research: () -> ContextResearch?,
     ): Provider<T> = UsageRecordingProvider(provider, tag, prices, research)
-
-    private suspend fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
-        if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
-        val attemptKey = currentCoroutineContext()[GenerationBinding]?.usageRecordId.takeIf { tag.source == UsageSource.CHAT }
-        val record = UsageRecordEntity(
-            id = attemptKey ?: 0,
-            createdAt = System.currentTimeMillis(),
-            source = tag.source.name,
-            providerId = providerSetting.id.toString(),
-            modelId = params.model.id.toString(),
-            modelName = params.model.modelId,
-            assistantId = tag.assistantId?.toString(),
-            conversationId = tag.conversationId?.toString(),
-            promptTokens = usage.promptTokens,
-            completionTokens = usage.completionTokens,
-            cachedTokens = usage.cachedTokens,
-            details = usage.details?.let { me.rerere.rikkahub.utils.JsonInstant.encodeToString(it) },
-        )
-        // Room 的 suspend 写入自己会切到后台线程
-        scope.launch {
-            runCatching { dao.insert(record) }
-                .onFailure { Log.w(TAG, "Failed to record usage", it) }
-        }
-    }
 
     private class TracedAttempt(val research: ContextResearch, val id: Uuid)
 

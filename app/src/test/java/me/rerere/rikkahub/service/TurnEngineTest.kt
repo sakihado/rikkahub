@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.rikkahub.data.ai.selectedSource
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.retryPolicy
@@ -204,7 +205,7 @@ class TurnEngineTest {
             }
             val tools = listOf(request, inspect)
             val turn = ChatTurnContext(settings.retryPolicy(), chat, null, scope, { true }, tools)
-            val maintenance = SessionContext(session, turn, { _, source, prompt, _ ->
+            val maintenance = SessionContext(session.contextPort(), turn, { _, source, prompt, _ ->
                 summaries++
                 val durable = store.persisted!!.currentMessages.last()
                 assertEquals(4, durable.stepCount)
@@ -771,7 +772,7 @@ class TurnEngineTest {
         val outcome = engine.runBaseline(session, "outlier") { chat ->
             val turn = ChatTurnContext(settings.retryPolicy(), chat, null,
                 LocalTurnScope(settings.localResources(chat), chat), { true }, tools)
-            val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected handoff") }, "compressing")
+            val maintenance = SessionContext(session.contextPort(), turn, { _, _, _, _ -> error("unexpected handoff") }, "compressing")
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                 AgentRequest(provider, channel, history, tools) to object : AgentHooks {
                     override suspend fun prepareStep(messages: List<UIMessage>) = maintenance.prepare(messages, null) { projection ->
@@ -805,7 +806,7 @@ class TurnEngineTest {
 
         val recordedUsages = mutableListOf<UsageRecordEntity>()
         val usageDao = recordingDao(recordedUsages)
-        val usageRecorder = UsageRecorder(usageDao, backgroundScope)
+        val usageRecorder = usageStorage(usageDao, backgroundScope)
 
         val step1ReasoningMeta = buildJsonObject {
             put("signature", "sig-step-1")
@@ -1410,7 +1411,7 @@ class TurnEngineTest {
         }.build()
         val manager = ProviderManager(client, null) { _, _ -> error("no account") }
         val ledger = mutableListOf<UsageRecordEntity>()
-        val recorder = UsageRecorder(recordingDao(ledger), backgroundScope)
+        val recorder = usageStorage(recordingDao(ledger), backgroundScope)
         val runs = mutableListOf<String>()
         val started = CompletableDeferred<Unit>()
         val tools = listOf("inspect", "write", "sync", "verify", "publish").map { name ->
@@ -1709,7 +1710,7 @@ class TurnEngineTest {
                     .body(response.toResponseBody("application/json".toMediaType())).build()
             }.build()
             val manager = ProviderManager(client, null) { _, _ -> error("no account") }
-            val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
+            val recorder = usageStorage(recordingDao(mutableListOf()), backgroundScope)
             var reads = 0
             val result = engine.runBaseline(session, "send") { chat ->
                 httpTurn(session, chat, settings, manager, recorder, emptyList()) { _, local -> reads++; local.readText() }
@@ -1805,7 +1806,7 @@ class TurnEngineTest {
                 .body(response.toResponseBody("application/json".toMediaType())).build()
         }.build()
         val manager = ProviderManager(client, null) { _, _ -> error("no account") }
-        val recorder = UsageRecorder(recordingDao(mutableListOf()), backgroundScope)
+        val recorder = usageStorage(recordingDao(mutableListOf()), backgroundScope)
         var runs = 0
         for (waiting in listOf(false, true)) for (grant in listOf(role, role.copy(enableRecentChatsReference = false),
             role.copy(enableMemory = false), role.copy(useGlobalMemory = !global), null)) {
@@ -1877,9 +1878,9 @@ class TurnEngineTest {
         val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope,
             { scope.requestCurrent(settings.localResources(session.committed.value, scope.choices), session.committed.value) }, tools)
         val executors = turn.executorTools(emptySet())
-        val context = SessionContext(session, turn, { _, _, _, _ -> error("paid summary") }, "compressing")
+        val context = SessionContext(session.contextPort(), turn, { _, _, _, _ -> error("paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
-            turn.agentRequest(manager, recorder, history, executors) {} to object : AgentHooks {
+            turn.agentRequest(manager::getProviderByType, recorder, history, executors) {} to object : AgentHooks {
                 override suspend fun prepareStep(input: me.rerere.ai.agent.StepInput, rejected: StepRequest?) =
                     context.prepare(input.history, rejected) { projection ->
                         compiler.compile(projection, turn.chatParams(executors), null)
@@ -1910,7 +1911,7 @@ class TurnEngineTest {
         val scope = LocalTurnScope(settings.localResources(chat), chat)
         val turn = ChatTurnContext(settings.retryPolicy(), chat, null, scope,
             { scope.requestCurrent(settings.localResources(session.committed.value, scope.choices), session.committed.value) }, tools)
-        val maintenance = SessionContext(session, turn, { _, _, _, _ -> error("unexpected paid summary") }, "compressing")
+        val maintenance = SessionContext(session.contextPort(), turn, { _, _, _, _ -> error("unexpected paid summary") }, "compressing")
         return PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
             AgentRequest(provider, turn.providerSetting, history, tools) to object : AgentHooks {
                 override suspend fun prepareStep(input: me.rerere.ai.agent.StepInput, rejected: StepRequest?) = prepareStep(input.history)

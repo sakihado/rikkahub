@@ -6,6 +6,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.androidPrompt
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.ai.systemPromptSource
@@ -123,7 +124,7 @@ class ConversationProjectTest {
         val config = checkNotNull(legacy.config)
         assertEquals(config, JsonInstant.decodeFromString<ConversationConfig>(JsonInstant.encodeToString(config)))
         assertFalse(JsonInstant.encodeToString(legacy.toDto()).contains("retained-rule"))
-        assertEquals("base\n\nretained-rule Preset", LocalTurnScope(settings.localResources(legacy), legacy).systemPrompt("Kai"))
+        assertEquals("base\n\nretained-rule Preset", LocalTurnScope(settings.localResources(legacy), legacy).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) })
 
         // Moving to another folder or removing from folder preserves workspace, instructions, and host grants.
         val moved = legacy.copy(folderId = folderB.id).bindConfig(settings)
@@ -154,14 +155,14 @@ class ConversationProjectTest {
         assertFalse(JsonInstant.encodeToString(edited.toDto()).contains("updated-rule"))
         assertEquals(
             "base\n\nupdated-rule Preset",
-            LocalTurnScope(presetDeleted.localResources(edited), edited).systemPrompt("Kai"),
+            LocalTurnScope(presetDeleted.localResources(edited), edited).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
 
         val withCustom = edited.withCustomPrompt(presetDeleted, "custom-prompt")
         assertEquals("updated-rule {{char}}", withCustom.config?.projectPrompt)
         assertEquals(
             "custom-prompt\n\nupdated-rule Preset",
-            LocalTurnScope(presetDeleted.localResources(withCustom), withCustom).systemPrompt("Kai"),
+            LocalTurnScope(presetDeleted.localResources(withCustom), withCustom).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
 
         val cleared = withCustom.withSupplementalPrompt(presetDeleted, null)
@@ -169,7 +170,7 @@ class ConversationProjectTest {
         assertEquals("custom-prompt", cleared.activeCustomSystemPrompt)
         assertEquals(
             "custom-prompt",
-            LocalTurnScope(presetDeleted.localResources(cleared), cleared).systemPrompt("Kai"),
+            LocalTurnScope(presetDeleted.localResources(cleared), cleared).run { systemPrompt(androidPrompt(binding.role, binding.target.model, "Kai")) },
         )
         assertNull(withCustom.withSupplementalPrompt(presetDeleted, "   ").config?.projectPrompt)
         assertEquals("base", checkNotNull(cleared.config?.role).systemPromptSource(null, cleared.config?.projectPrompt))

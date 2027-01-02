@@ -598,8 +598,8 @@ internal class ConversationTurnCoordinator(
                 session.confirmFirstSend(conversation.assistantId)
             }
             val maintenance = SessionContext(
-                session, turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
-                journal = diagnostics.contextJournal,
+                session.contextPort(), turn, requestFactory::generateCompressionSummary, context.getString(R.string.chat_page_compressing),
+                journal = diagnostics.contextJournal::open,
                 onPrepared = { step, budget, history ->
                     if (diagnostics.isTracked(conversationId)) {
                         val source = turn.role.systemPromptSource(

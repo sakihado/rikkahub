@@ -8,6 +8,16 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 class ArchitectureBoundaryTest {
+    @Test fun `request preparation has no device services or session writer`() {
+        val root = File("src/main/java/me/rerere/rikkahub")
+        for (path in listOf("data/ai/ChatRequestFactory", "data/ai/UsageRecorder", "service/MainContext")) {
+            val source = root.resolve("$path.kt").readText()
+            for (concrete in listOf("android.", "ConversationSession", "ContextJournal", "ProviderManager", "Repository", "DAO", "FilesManager")) {
+                assertTrue("$path depends on $concrete", concrete !in source)
+            }
+        }
+    }
+
     @Test fun `tool implementations use only bound operations and runtime contracts`() {
         val dir = File("../capabilities/src/main/java")
         val sources = dir.walkTopDown().filter { it.extension == "kt" }.toList()

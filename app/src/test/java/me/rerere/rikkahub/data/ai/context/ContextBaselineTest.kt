@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.ai.provider.executionSource
 import me.rerere.ai.ui.ExecutionSegment
 import me.rerere.rikkahub.data.model.AttemptFailure
@@ -40,7 +41,6 @@ import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.DataAccess
 import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
-import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.LocalExecutionTarget
@@ -66,6 +66,7 @@ import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.LocalModelBackendAdapter
 import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.SessionContext
+import me.rerere.rikkahub.service.contextPort
 import me.rerere.rikkahub.service.TurnEngine
 import me.rerere.rikkahub.service.runBaseline
 import me.rerere.rikkahub.service.TurnOutcome
@@ -844,7 +845,7 @@ class ContextBaselineTest {
                 val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.providerB, fixture.modelB)
                 val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools)
                 val params = TextGenerationParams(fixture.modelB, tools = tools, sessionId = chat.id.toString())
-                val maintenance = SessionContext(session, turn, { _, _, _, _ ->
+                val maintenance = SessionContext(session.contextPort(), turn, { _, _, _, _ ->
                     summaryCalls++
                     "unexpected summary"
                 }, "compressing")
@@ -1015,7 +1016,7 @@ class ContextBaselineTest {
 
         val engine = TurnEngine()
         val ledger = FakeUsageRecordDAO()
-        val recorder = UsageRecorder(ledger, this)
+        val recorder = usageStorage(ledger, this)
         lateinit var prices: AttemptPrices
         val outcome = engine.runBaseline(session, "parity-turn", originals = originals) { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
@@ -1024,10 +1025,10 @@ class ContextBaselineTest {
             val params = TextGenerationParams(model, tools = tools, sessionId = chat.id.toString())
             prices = turn.chatPrices
             val recorded = recorder.wrap(fakeProvider, UsageTag(UsageSource.CHAT, conversationId = chat.id), prices, scope::research)
-            val maintenance = SessionContext(session, turn, { _, _, _, _ ->
+            val maintenance = SessionContext(session.contextPort(), turn, { _, _, _, _ ->
                 summaryCalls++
                 "unexpected summary"
-            }, "compressing", journal = journal)
+            }, "compressing", journal = journal?.let { it::open })
             PreparedTurn(
                 backend = LocalModelBackendAdapter(EmptyCoroutineContext) { history ->
                     AgentRequest(recorded, providerSetting, history, tools, stream = false,

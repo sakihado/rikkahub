@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import android.app.Application
 import android.content.Intent
 import android.util.Log
@@ -71,7 +72,6 @@ import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.SupplementTarget
 import me.rerere.rikkahub.data.ai.TranslationHandler
-import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.personalInput
@@ -219,9 +219,12 @@ class CollaborationServiceTest {
     }
 
     private val host = object : ChatRequestHost {
-        override val context get() = error("no document rendering")
-        override val workspaces get() = error("no external workspace")
-        override val hostReady = false
+        override fun prompt(binding: me.rerere.rikkahub.data.ai.LocalTurnBinding, nickname: String) =
+            me.rerere.rikkahub.data.ai.SystemPromptVariables(binding.role.name, binding.target.model.displayName,
+                "today", "test", "UTC", "offline", "none", nickname)
+        override fun invalidSummary() = "invalid summary"
+        override fun render(document: UIMessagePart.Document, file: java.io.File,
+            spec: me.rerere.rikkahub.data.ai.transformers.VisualBookSpec, progress: (String) -> Unit) = error("no book")
         override val media = GeneratedMediaSaver { error("no images") }
         override suspend fun memory(id: String) = error("no memory")
         override suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean) =
@@ -314,10 +317,10 @@ class CollaborationServiceTest {
                         chatModelId = models.first().id, fastModelId = models.first().id,
                     ) }
                     val transport = transport()
-                    val usage = UsageRecorder(usageDao, scope)
+                    val usage = usageStorage(usageDao, scope)
                     drafts = ChatDraftManager(dir.resolve("drafts"), scope)
                     service = ChatService(app, scope, AppEventBus(), store, db.repo,
-                        ChatRequestFactory(transport, usage, AppRequestMeter, host),
+                        ChatRequestFactory(transport::getProviderByType, usage, AppRequestMeter, host),
                         MemoryConsolidationScheduler(scope, mock()), TranslationHandler(transport, usage),
                         ConversationMetaGenerator(app, transport, usage), mock(), mock(), mock(), shell.manager,
                         drafts, requestHost = { grantHost(it) }, diagnostics = ChatDiagnostics(scope) { dir })

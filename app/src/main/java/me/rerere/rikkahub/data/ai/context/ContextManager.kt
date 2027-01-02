@@ -16,15 +16,6 @@ import me.rerere.rikkahub.data.model.ConversationContext
 import me.rerere.rikkahub.data.model.MaintenanceRecord
 import me.rerere.rikkahub.data.model.withRecord
 
-internal data class PreparedContext(
-    val request: StepRequest,
-    val budget: RequestBudget,
-    val state: ConversationContext,
-    val record: MaintenanceRecord? = null,
-    val baseline: RequestBudget = budget,
-    val deferred: String? = null,
-)
-
 internal typealias ContextTrace = (String, Int) -> Unit
 internal fun elapsed(start: Long) = (System.nanoTime() - start) / 1_000_000L
 

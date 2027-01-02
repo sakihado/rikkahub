@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.context.eval
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.Json
@@ -155,7 +156,7 @@ internal class Trial(
     private val resource = TrialPolicy(strategy, session.mainInputs)
     private val journal = ContextJournal(scope.backgroundScope, StandardTestDispatcher(scope.testScheduler)) { root }
     private val ledger = FakeUsageRecordDAO()
-    private val recorder = UsageRecorder(ledger, scope.backgroundScope)
+    private val recorder = usageStorage(ledger, scope.backgroundScope)
     private val engine = TurnEngine()
 
     init {
@@ -194,8 +195,8 @@ internal class Trial(
                 null, null, TurnAttachments(local.binding.target.capabilities, render = { _, _, _, _ -> error("media") },
                     ocr = { error("OCR") }, read = { _, _ -> error("attachments") }))
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local, { current() }, tools)
-            val maintenance = SessionContext(session, context, { _, _, _, _ -> error("handoff") }, "",
-                journal = journal, resourcePolicy = resource, onPrepared = { step, budget, _ ->
+            val maintenance = SessionContext(session.contextPort(), context, { _, _, _, _ -> error("handoff") }, "",
+                journal = journal::open, resourcePolicy = resource, onPrepared = { step, budget, _ ->
                     endpoint.prepare(resource.prepared(budget), budget, step.params.tools.map { it.name })
                     record(Phase.PREPARED)
                 })
@@ -218,7 +219,7 @@ internal class Trial(
                     maintenance.prepare(input.history, null) { projection -> project(projection.forStep(input)) }
                 }) { _, _ -> error("aggregate") }
             PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { messages ->
-                context.agentRequest(endpoint.manager, recorder, messages, tools, maintenance::validateBudget) to hooks
+                context.agentRequest(endpoint.manager::getProviderByType, recorder, messages, tools, maintenance::validateBudget) to hooks
             }, resumeTarget = context.resumeTarget(tools), onDurableStep = { message ->
                 maintenance.onDurableStep(message)
                 if (message is me.rerere.rikkahub.service.DurableStep.Response && endpoint.funds.pending != 0L) {

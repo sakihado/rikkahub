@@ -8,7 +8,7 @@ import me.rerere.ai.ui.UIMessagePart
 import kotlin.time.Instant
 
 /** Parse the current step's raw parts, never a previous preview. Native reasoning always wins. */
-internal object ThinkTagParser {
+object ThinkTagParser {
     private val signed = setOf("signature", "thoughtSignature", "interactions_signature", "encrypted_content", "claude_redacted_data")
 
     fun parse(

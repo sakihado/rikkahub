@@ -34,9 +34,8 @@ internal class LocalTurnScope(val resources: LocalResources, source: Conversatio
     val sessionState = SessionStateTool { research }
     val compaction = RequestCompactionTool()
 
-    fun systemPrompt(nickname: String): String =
-        SystemPromptVariables.capture(binding.role, binding.target.model, nickname)
-            .resolve(binding.role, customPrompt, projectPrompt)
+    fun systemPrompt(variables: SystemPromptVariables): String =
+        variables.resolve(binding.role, customPrompt, projectPrompt)
 
     fun currentHistory(live: LiveTurn, regenerateNodeId: Uuid?, replyId: Uuid?): ContextHistory {
         val (resources, chat) = live()

@@ -178,15 +178,10 @@ val appModule = module {
     }
 
     single {
+        val manager = get<me.rerere.ai.provider.ProviderManager>()
         ChatRequestFactory(
-            context = get(),
-            providerManager = get(),
-            usageRecorder = get(),
-            chatToolFactory = get(),
-            memoryRepository = get(),
-            filesManager = get(),
-            workspaceRepository = get(),
-            requestMeter = get(),
+            manager::getProviderByType, get(), get(),
+            me.rerere.rikkahub.data.ai.AndroidRequestHost(get(), get(), get(), get(), get()),
         )
     }
 

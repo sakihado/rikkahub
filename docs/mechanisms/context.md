@@ -23,6 +23,8 @@
 
 ## 何时维护上下文
 
+`ChatRequestFactory` 用固定目标和操作装配请求，不保管设备、模型管理器和数据库。`AndroidRequestHost` 提供工作区快照、设备变量和媒体处理。`MainContext` 中的 `SessionContext` 通过 `contextPort` 只取确认分支、观测和提交回执；`MainPreparation` 保留同一步的初始基线与选中预算，每次派发前按当前可见性、附件版本和硬限复核。拒绝后必须确实缩小才能再发。`ClientDispatch` 把补充投到主请求编译视图，不进入交接、子任务或整理原件。用量写库、研发记录不是判断条件。
+
 自动维护只在主会话即将发出模型请求时进行。聊天、工具批次结束后的下一步、继续执行、审批恢复、重新生成均经过 `AgentHooks.prepareStep`。回答结束后不另起上下文压缩任务，也不要把维护挂回 `ChatService` 的生成结束回调或 `AgentLoop.shouldPause`。后台长期记忆整理是另一条链路。
 
 ```text

@@ -41,7 +41,7 @@ class UsageRecorderTest {
     private val params = TextGenerationParams(model = model)
     private val tag = UsageTag(UsageSource.CHAT, assistantId = Uuid.random(), conversationId = Uuid.random())
 
-    private fun TestScope.recorder() = UsageRecorder(dao, this)
+    private fun TestScope.recorder() = usageStorage(dao, this)
 
     @Test
     fun `generateText records the usage with its tag`() = runTest {

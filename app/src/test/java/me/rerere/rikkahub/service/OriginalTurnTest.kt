@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.rikkahub.data.ai.prefixKey
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.generateCompression
@@ -110,7 +111,6 @@ import me.rerere.rikkahub.data.ai.forStep
 import me.rerere.rikkahub.data.ai.localResources
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.FakeUsageRecordDAO
-import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.canResumeOriginal
@@ -236,7 +236,7 @@ class OriginalTurnTest {
     ): TurnOutcome = engine.runTurn(live, Uuid.random().toString(), regenerate,
         breakpoint = if (resume) chat.replyNode!!.currentMessage else null, claim = claim,
     ) {
-        val recorded = UsageRecorder(ledger, scope).wrap(transport ?: provider, UsageTag(UsageSource.CHAT, conversationId = chat.id))
+        val recorded = usageStorage(ledger, scope).wrap(transport ?: provider, UsageTag(UsageSource.CHAT, conversationId = chat.id))
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>) = error("Aggregate execution")
             override suspend fun prepareStep(input: StepInput, rejected: StepRequest?): StepRequest {
@@ -1413,8 +1413,8 @@ class OriginalTurnTest {
             }
             val context = ChatTurnContext(RetryPolicy.NONE, source, compiler, local,
                 { local.requestCurrent(settings.localResources(chat, local.choices), chat) }, executors)
-            val maintenance = SessionContext(live, context, summarize, "summary",
-                journal = journal, onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
+            val maintenance = SessionContext(live.contextPort(), context, summarize, "summary",
+                journal = journal?.let { it::open }, onPrepared = { step, budget, history -> budgets += budget; observe(step, budget, history) })
             val hooks = ChatStepHooks(GeneratedMediaSaver { error("unexpected media") }, live.inbox::takeNotices,
                 prepareOriginal = { input, rejected ->
                     val project = compiler.preparation(context.providerSetting, context.chatParams(executors), null, context.meter)
@@ -2451,10 +2451,18 @@ class OriginalTurnTest {
         assertEquals(1, writes)
     }
 
-    @Test fun `one rejected step adopts two same name reads and reopens their reversed results by declaration`() = scenario {
+    @Test fun `one rejected step adopts two same name reads and reopens their reversed results by declaration`() =
+        sameReads(reverse = true)
+
+    @Test fun `same reads completing in declaration order have identical step and attempt ownership`() =
+        sameReads(reverse = false)
+
+    private fun sameReads(reverse: Boolean) = scenario {
         val second = CompletableDeferred<Unit>()
         tools = listOf(Tool("read", "read", isReadOnly = true, parallelRead = { true }) {
-            if (++reads == 1) { second.await(); text("first") } else text("second")
+            val first = ++reads == 1
+            if (first == reverse) second.await()
+            text(if (first) "first" else "second")
         })
         val receipts = mutableListOf<DurableStep>()
         durable = { receipt ->
@@ -2472,7 +2480,9 @@ class OriginalTurnTest {
         val step = saved.originals.filterIsInstance<ModelStep>().first()
         assertEquals(listOf(step.id, step.id), attempts.take(2).map { it.stepId })
         val results = saved.originals.filterIsInstance<LocalResult>()
-        assertEquals(listOf(text("second"), text("first")), results.map { it.output })
+        val outputs = listOf(text("first"), text("second"))
+        assertEquals(if (reverse) outputs.reversed() else outputs, results.map { it.output })
+        assertEquals(outputs, saved.calls.values.map { it.result?.output })
         assertEquals(results.map { it.callId }, receipts.filterIsInstance<DurableStep.Result>().map { it.callId })
         assertEquals(2, receipts.count { it is DurableStep.Response })
         for (result in results) {
@@ -4061,7 +4071,7 @@ class OriginalTurnTest {
             val end = """data: {"type":"response.$terminal","response":{"id":"x","status":"$terminal","output":$output,"usage":{"input_tokens":522,"output_tokens":7}}}"""
             val posts = httpFixture(route, true) { 200 to "$delta\n\n$refusal$end\n\n" }
             val before = ledger.records.size
-            val billed = UsageRecorder(ledger, scope).wrap(checkNotNull(transport), UsageTag(UsageSource.COMPRESSION, conversationId = chat.id))
+            val billed = usageStorage(ledger, scope).wrap(checkNotNull(transport), UsageTag(UsageSource.COMPRESSION, conversationId = chat.id))
             val manager = me.rerere.rikkahub.data.ai.context.ContextManager(route, manualModel = model, meter = AppRequestMeter) { cut, _ ->
                 val request = me.rerere.rikkahub.data.ai.compressionMessages(cut.render(), "Summarize.")
                 val req = AppRequestMeter.prepareCompressionStep(request, TextGenerationParams(model), route)

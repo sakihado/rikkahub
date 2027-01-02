@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.rikkahub.data.ai.usageStorage
 import java.io.File
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.uuid.Uuid
@@ -35,7 +36,6 @@ import me.rerere.rikkahub.data.ai.LiveTurn
 import me.rerere.rikkahub.data.ai.LocalOptions
 import me.rerere.rikkahub.data.ai.LocalResources
 import me.rerere.rikkahub.data.ai.PendingTurnStart
-import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.chatInputs
 import me.rerere.rikkahub.data.ai.context.ContextHistory
 import me.rerere.rikkahub.data.ai.context.ContextManager
@@ -168,10 +168,13 @@ class SessionCollaborationTest {
                 .body(response.toResponseBody("application/json".toMediaType())).build()
         }.build()
         val manager = ProviderManager(client, null) { _, _ -> error("not an account") }
-        return ChatRequestFactory(manager, UsageRecorder(FakeUsageRecordDAO(), scope), AppRequestMeter, object : ChatRequestHost {
-            override val context get() = error("no Android document rendering")
-            override val workspaces get() = error("no mounted workspace")
-            override val hostReady = false
+        return ChatRequestFactory(manager::getProviderByType, usageStorage(FakeUsageRecordDAO(), scope), AppRequestMeter, object : ChatRequestHost {
+            override fun prompt(binding: me.rerere.rikkahub.data.ai.LocalTurnBinding, nickname: String) =
+                me.rerere.rikkahub.data.ai.SystemPromptVariables(binding.role.name, binding.target.model.displayName,
+                    "today", "test", "UTC", "offline", "none", nickname)
+            override fun invalidSummary() = "invalid summary"
+            override fun render(document: UIMessagePart.Document, file: java.io.File,
+                spec: me.rerere.rikkahub.data.ai.transformers.VisualBookSpec, progress: (String) -> Unit) = error("no book")
             override val media = GeneratedMediaSaver { error("no generated images") }
             override suspend fun memory(id: String) = error("no memory")
             override suspend fun options(inputs: LocalOptions, chat: Conversation, switchable: Boolean, executing: Boolean) =
@@ -284,7 +287,7 @@ class SessionCollaborationTest {
             live = { settings.liveTurn(session.chat, checkNotNull(chat.config)) }, replyId = { session.replyMessageId.value },
             allowDelegation = access.canDirect, pendingStart = guard)
         val tools = collaboration.executors(session, access, turn).tools
-        val maintenance = SessionContext(session, turn, { bound, messages, prompt, trace ->
+        val maintenance = SessionContext(session.contextPort(), turn, { bound, messages, prompt, trace ->
             factory.generateCompressionSummary(bound, messages, prompt, trace)
         }, "compressing")
         PreparedTurn(LocalModelBackendAdapter(EmptyCoroutineContext) { history ->

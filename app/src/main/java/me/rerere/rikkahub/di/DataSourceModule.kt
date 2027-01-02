@@ -18,7 +18,7 @@ import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidator
 import me.rerere.rikkahub.data.ai.RequestLoggingInterceptor
 import me.rerere.rikkahub.data.ai.TranslationHandler
-import me.rerere.rikkahub.data.ai.UsageRecorder
+import me.rerere.rikkahub.data.ai.usageStorage
 import me.rerere.rikkahub.data.ai.account.ProviderAccountManager
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -102,7 +102,7 @@ fun dataSourceModule(loadedStore: SettingsStore) = module {
     }
 
     single {
-        UsageRecorder(dao = get(), scope = get<AppScope>())
+        usageStorage(dao = get(), scope = get<AppScope>())
     }
 
     single {

@@ -1,30 +1,8 @@
 package me.rerere.rikkahub.service
 
-import me.rerere.rikkahub.data.ai.context.ResourcePolicy
-import me.rerere.rikkahub.data.ai.context.WorkloadPolicy
-import me.rerere.rikkahub.data.ai.context.ContextResearch
-import me.rerere.rikkahub.data.ai.context.MainInputWindow
-import me.rerere.rikkahub.data.ai.context.ManualFeedback
-import me.rerere.rikkahub.data.model.ModelStep
-import me.rerere.rikkahub.data.model.selectedCandidate
-import me.rerere.rikkahub.data.ai.context.NoteOrigins
-import me.rerere.rikkahub.data.ai.context.ResearchEvent
-import me.rerere.rikkahub.data.ai.context.ResearchLink
-import me.rerere.rikkahub.data.ai.context.ResearchStage
-import me.rerere.rikkahub.data.ai.context.committed
-import me.rerere.rikkahub.data.ai.context.locate
-import me.rerere.rikkahub.data.ai.context.resolve
-import me.rerere.rikkahub.data.ai.contextMaterials
-import me.rerere.rikkahub.data.ai.replayParams
-import me.rerere.rikkahub.data.ai.localTarget
-import me.rerere.rikkahub.data.ai.DataAccess
-import me.rerere.rikkahub.data.ai.dataAccess
-import me.rerere.rikkahub.data.ai.compressionContext
-import me.rerere.rikkahub.data.ai.TurnInputs
-import me.rerere.rikkahub.data.ai.compressionInputs
-import me.rerere.rikkahub.data.ai.liveTurn
-import me.rerere.rikkahub.data.ai.LocalExecutionTarget
 import android.app.Application
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,300 +10,80 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
-import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.AppRequestMeter
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
+import me.rerere.rikkahub.data.ai.DataAccess
+import me.rerere.rikkahub.data.ai.LocalExecutionTarget
+import me.rerere.rikkahub.data.ai.TurnInputs
+import me.rerere.rikkahub.data.ai.compressionContext
+import me.rerere.rikkahub.data.ai.compressionInputs
 import me.rerere.rikkahub.data.ai.context.ContextAction
 import me.rerere.rikkahub.data.ai.context.ContextCommand
 import me.rerere.rikkahub.data.ai.context.ContextHistory
-import me.rerere.rikkahub.data.ai.context.InformationPolicy
-import me.rerere.rikkahub.data.ai.context.InputPreference
-import me.rerere.rikkahub.data.ai.context.SampleScope
-import me.rerere.rikkahub.data.ai.routeKey
-import me.rerere.rikkahub.data.ai.context.HandoffRange
 import me.rerere.rikkahub.data.ai.context.ContextManager
 import me.rerere.rikkahub.data.ai.context.ContextProjection
+import me.rerere.rikkahub.data.ai.context.ContextResearch
 import me.rerere.rikkahub.data.ai.context.ContextResponse
 import me.rerere.rikkahub.data.ai.context.ContextStateException
 import me.rerere.rikkahub.data.ai.context.ContextTrace
+import me.rerere.rikkahub.data.ai.context.HandoffRange
+import me.rerere.rikkahub.data.ai.context.InformationPolicy
+import me.rerere.rikkahub.data.ai.context.InputPreference
+import me.rerere.rikkahub.data.ai.context.MainInputWindow
 import me.rerere.rikkahub.data.ai.context.MaintenanceIntent
-import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
-import me.rerere.rikkahub.data.ai.context.PreparedModelRequest
-import me.rerere.rikkahub.data.ai.context.RequestBudget
-import me.rerere.rikkahub.data.ai.context.RequestMeter
-import me.rerere.rikkahub.data.ai.context.afterAnswerStep
-import me.rerere.rikkahub.data.ai.context.applyCommand
-import me.rerere.rikkahub.data.ai.context.editAgreement
-import me.rerere.rikkahub.data.ai.context.elapsed
-import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.MaintenanceOptions
+import me.rerere.rikkahub.data.ai.context.MaintenanceOrigin
 import me.rerere.rikkahub.data.ai.context.MaintenancePlan
 import me.rerere.rikkahub.data.ai.context.MaintenancePreview
+import me.rerere.rikkahub.data.ai.context.ManualFeedback
+import me.rerere.rikkahub.data.ai.context.RequestMeter
+import me.rerere.rikkahub.data.ai.context.ResearchEvent
+import me.rerere.rikkahub.data.ai.context.ResearchLink
+import me.rerere.rikkahub.data.ai.context.ResearchStage
+import me.rerere.rikkahub.data.ai.context.SampleScope
+import me.rerere.rikkahub.data.ai.context.applyCommand
+import me.rerere.rikkahub.data.ai.context.committed
+import me.rerere.rikkahub.data.ai.context.editAgreement
+import me.rerere.rikkahub.data.ai.context.estimateText
 import me.rerere.rikkahub.data.ai.context.fingerprint
+import me.rerere.rikkahub.data.ai.context.locate
 import me.rerere.rikkahub.data.ai.context.maintenanceTarget
+import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.preview
 import me.rerere.rikkahub.data.ai.context.requireApproval
-import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.ai.context.observation
-import me.rerere.rikkahub.data.ai.context.planMaintenance
 import me.rerere.rikkahub.data.ai.context.requireConfirmed
+import me.rerere.rikkahub.data.ai.context.resolve
 import me.rerere.rikkahub.data.ai.context.summarySource
 import me.rerere.rikkahub.data.ai.context.target
-import me.rerere.rikkahub.data.ai.chatParams
-import me.rerere.rikkahub.data.ai.context.bindUsage
-import me.rerere.rikkahub.data.ai.context.windowKey
+import me.rerere.rikkahub.data.ai.dataAccess
 import me.rerere.rikkahub.data.ai.history.ConversationHistoryReader
 import me.rerere.rikkahub.data.ai.history.ToolOutputStore
 import me.rerere.rikkahub.data.ai.history.partRef
+import me.rerere.rikkahub.data.ai.liveTurn
+import me.rerere.rikkahub.data.ai.localTarget
 import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
+import me.rerere.rikkahub.data.ai.replayParams
+import me.rerere.rikkahub.data.ai.routeKey
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationContext
-import me.rerere.rikkahub.data.model.RetainOnce
-import me.rerere.rikkahub.data.model.withRecord
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.model.ModelStep
+import me.rerere.rikkahub.data.model.selectedCandidate
 
-/** Adapter between a single writer session and the transactional, session-independent planner. */
-internal class SessionContext(
-    private val session: ConversationSession,
-    private val turn: ChatTurnContext,
-    generateSummary: suspend (ChatTurnContext, List<UIMessage>, String, ContextTrace) -> String,
-    private val compressing: String,
-    private val onPrepared: (StepRequest, RequestBudget, ContextHistory) -> Unit = { _, _, _ -> },
-    private val journal: ContextJournal? = null,
-    resourcePolicy: ResourcePolicy = WorkloadPolicy,
-    private val diagnosticTrace: ContextTrace = { _, _ -> },
-) {
-    private val trace: ContextTrace = { kind, count ->
-        turn.scope.research?.timing(kind, count)
-        diagnosticTrace(kind, count)
-    }
-    private var pending = emptySet<RetainOnce>()
-    private class PendingInput(val scope: SampleScope, val baseline: RequestBudget, val budget: RequestBudget, val time: Long)
-    private var input: PendingInput? = null
-    private val preparedBudget get() = input?.budget
-    private val route by lazy { turn.target.routeKey() }
-    private var preparedScope: ConversationContext? = null
-    private var compactionReceipt: String? = null
-
-    fun validateBudget() {
-        preparedScope?.let { scope ->
-            val live = session.committed.value.contextState
-            check(live.excludedMessages == scope.excludedMessages && live.omitted == scope.omitted &&
-                live.ignoreSignatures == scope.ignoreSignatures) { "History visibility changed before dispatch" }
-        }
-        checkNotNull(preparedBudget).requireDispatch(turn.meter.files, turn.strictInputLimit())
-    }
-
-    private fun validate(history: ContextHistory) {
-        history.requireCurrent(session.committed.value, fullBranch = false)
-        check(turn.bindingIsCurrent()) { "Conversation environment changed" }
-    }
-
-    private val manager = ContextManager(
-        provider = turn.providerSetting,
-        trace = trace,
-        manualModel = turn.model,
-        policy = resourcePolicy,
-        validate = ::validate,
-        manualParams = turn.chatParams(emptyList()),
-        meter = turn.meter,
-    ) { source, instructions ->
-        session.processingStatus.value = compressing
-        try {
-            generateSummary(
-                turn, source.render(), buildCompressPrompt(instructions, targetTokens = source.summaryTarget), trace,
-            )
-        } finally {
-            session.processingStatus.value = null
-        }
-    }
-
-    private fun beginResearch(history: ContextHistory, recovery: Boolean): ContextResearch? {
-        if (journal == null || !journal.enabled.value) return null
-        val candidate = session.replyMessageId.value ?: return null
-        val step = session.liveSupplementStep.value ?: return null
-        val link = ResearchLink(session.id, candidate, step.executionId, step.stepId, Uuid.random())
-        val research = journal.open(link) ?: return null
-        history.noteOrigins = NoteOrigins()
-        research.record {
-            val policy = history.state.policy
-            ResearchEvent.Prepare(10, turn.providerSetting.id, turn.model.id, recovery, policy.enabled,
-                policy.triggerTokens.takeIf { it > 0 }, policy.keepRecentAgentSteps, policy.strictInputTokens,
-                step.selectedIds.size, policy.allowHandoff, policy.targetPercent, policy.expansionPercent)
-        }
-        return research
-    }
-
-    suspend fun prepare(
-        messages: List<UIMessage>,
-        rejected: StepRequest?,
-        project: suspend (ContextProjection) -> PreparedModelRequest,
-    ): StepRequest {
-        turn.scope.research = null
-        try {
-            return prepareCurrent(messages, rejected, project)
-        } catch (error: Exception) {
-            turn.scope.research?.result(when {
-                error is CancellationException -> ResearchStage.CANCELLED
-                error is ContextStateException && error.errorCode == "STALE_MAINTENANCE" -> ResearchStage.STALE
-                else -> ResearchStage.BLOCKED
-            })
-            throw error
-        }
-    }
-
-    private suspend fun prepareCurrent(
-        messages: List<UIMessage>,
-        rejected: StepRequest?,
-        project: suspend (ContextProjection) -> PreparedModelRequest,
-    ): StepRequest {
-        var history = ContextHistory(messages, session.committed.value.contextState, access = turn.scope.binding.access)
-        turn.scope.research = beginResearch(history, rejected != null)
-        if (rejected != null && !history.state.policy.enabled) {
-            turn.scope.research?.result(ResearchStage.NO_RECOVERY)
-            return rejected
-        }
-        // This is the first point after the *whole* batch, including any later siblings and notices.
-        // An input-rejection retry repeats the receipt, never the agent request.
-        val agent = if (rejected == null) turn.scope.compaction.take(history) else null
-        fun sampleScope() = history.sampleScope(route)
-        var outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
-        suspend fun reserveHandoff(source: String) {
-            history = session.reserveHandoff(history, source) {
-                check(turn.bindingIsCurrent() && history.state.policy.canHandoff)
-            }
-            validate(history)
-        }
-        suspend fun evaluate() = manager.prepare(history, { trace("fallback", 1) }, session.inputObservation,
-            rejected = rejected != null, agent = agent, retryReceipt = compactionReceipt.takeIf { rejected != null },
-            chat = turn.inputSource, research = turn.scope.research, outlook = outlook, reserveHandoff = ::reserveHandoff, project = project)
-        val prepared = try {
-            try {
-                evaluate()
-            } catch (stale: ContextStateException) {
-                // Only the pre-execution validation can request a policy refresh. Never retry a billed summary
-                // or redirect an active agent to another branch.
-                val latest = session.committed.value
-                if (stale.errorCode != "STALE_MAINTENANCE" || !history.matches(latest) ||
-                    history.state.policy == latest.contextState.policy) throw stale
-                currentCoroutineContext().ensureActive()
-                turn.scope.research?.result(ResearchStage.STALE)
-                history = history.copy(state = latest.contextState)
-                outlook = session.mainInputs.outlook(sampleScope(), turn.rates, System.currentTimeMillis())
-                turn.scope.research = beginResearch(history, rejected != null)
-                evaluate()
-            }
-        } catch (e: Exception) {
-            trace(if (e is CancellationException) "cancelled" else "blocked", 1)
-            throw e
-        }
-        currentCoroutineContext().ensureActive()
-        // Summary generation and candidate measurement can suspend. Do not commit a stale target.
-        validate(history)
-        // A dynamic tail or new local estimate alone is not a recovery. Returning the rejected
-        // request makes the loop surface the original provider error without another dispatch.
-        if (rejected != null && (prepared.state == history.state || prepared.request.messages == rejected.messages ||
-            prepared.budget.localTokens >= checkNotNull(preparedBudget).localTokens)) {
-            turn.scope.research?.result(ResearchStage.NO_RECOVERY, prepared.budget, prepared)
-            return rejected
-        }
-        val result = prepared.record?.let { record ->
-            prepared.state.withRecord(record)
-        } ?: prepared.state
-        if (result != history.state) {
-            val start = System.nanoTime()
-            session.commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = {
-                turn.scope.research?.result(ResearchStage.COMMITTED, prepared = prepared)
-            }) {
-                check(turn.bindingIsCurrent()) { "Conversation environment changed" }
-                prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
-            }
-            trace("commit_ms", elapsed(start).toInt())
-        } else {
-            prepared.budget.requireDispatch(turn.meter.files, turn.strictInputLimit())
-        }
-        val live = history.copy(state = result)
-        pending = live.liveRetain.filterTo(mutableSetOf()) { once ->
-            live.units(once.source.messageId).any { it.temporary &&
-                (if (once.source.index == -1) it.part is me.rerere.ai.ui.UIMessagePart.Text else it.index == once.source.index) }
-        }
-        val scope = sampleScope()
-        // A recompiled retry is still the same logical step. Keep its original no-change baseline.
-        val baseline = input?.baseline?.takeIf { rejected != null } ?: prepared.baseline
-        val now = System.currentTimeMillis()
-        val comparison = outlook.compare(baseline, prepared.budget).copy(deferred = prepared.deferred)
-        val selected = prepared.budget.copy(comparison = comparison)
-        input = PendingInput(scope, baseline, selected, now)
-        preparedScope = result
-        compactionReceipt = when {
-            agent == null -> null
-            !result.policy.enabled -> "disabled"
-            !result.policy.canHandoff -> "local_only"
-            else -> prepared.record?.result
-        }
-        turn.scope.research?.let { research ->
-            history.noteOrigins?.report(research, history.work)
-            research.result(ResearchStage.READY, selected, prepared)
-        }
-        onPrepared(prepared.request, selected, live)
-        return prepared.request.copy(
-            windowKey = prepared.budget.bindUsage(live.windowKey(turn.inputSource)),
-            estimatedInput = prepared.budget.inputTokens,
-            newInputMedia = prepared.budget.newMedia,
-        )
-    }
-
-    /** Tool results are individual commits. Only provider steps consume a prepared budget or bind NEXT. */
-    suspend fun onDurableStep(message: DurableStep) {
-        when (message) {
-            is DurableStep.Result -> {
-                val compaction = turn.scope.compaction
-                val stateTool = turn.scope.sessionState
-                if (!compaction.awaits(message.callId) && !stateTool.awaits(message.callId)) return
-                val history = session.replyHistory(message.replyId)
-                if (compaction.awaits(message.callId)) compaction.committed(history.committedReply, history)
-                if (stateTool.awaits(message.callId)) {
-                    val change = stateTool.committed(history.committedReply, history)
-                        ?: error("Session change lost its execution scope")
-                    session.commitContext(history, history.state.copy(work = history.state.work + change),
-                        reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = { turn.scope.research?.committed(change) })
-                }
-                return
-            }
-            is DurableStep.Response -> Unit
-        }
-        val step = input ?: return
-        // A provider-internal continuation reports its actual last request, not the compiled prefix.
-        val bound = message.windowKey != null
-        session.inputObservation = step.budget.observation(message.lastUsage.takeIf { bound })
-        session.mainInputs.complete(step.scope, message.stepId, step.budget,
-            checkNotNull(step.budget.comparison), message.lastUsage, bound, step.time)?.let { sample ->
-            turn.scope.research?.record { ResearchEvent.Sample(message.id, sample.report, sample.reported, sample.cacheRead) }
-        }
-        input = null
-        preparedScope = null
-        message.lastUsage?.reportedInput?.let { trace("provider_input", it) }
-        if (pending.isEmpty()) return
-        val history = session.replyHistory(message.replyId)
-        val next = history.afterAnswerStep(pending)
-        if (next != history.state) session.commitContext(history, next, reason = ConversationWriteReason.CHECKPOINT)
-        pending = emptySet()
-    }
-
-    // Regeneration commits in the middle of a conversation. The suffix isn't part of this answer.
-    private fun ConversationSession.replyHistory(id: Uuid): ContextHistory {
-        val chat = committed.value
-        val index = chat.messageNodes.indexOfFirst { it.selectedId == id }
-        check(index >= 0 && replyMessageId.value == id)
-        return ContextHistory(chat.messageNodes.take(index + 1).contextMaterials(), chat.contextState, access = turn.scope.binding.access)
-    }
-}
+/** Adapt only the confirmed view, measurements and checkpoint writer, never inbox or job ownership. */
+internal fun ConversationSession.contextPort() = ContextPort(
+    chat = { committed.value }, reply = { replyMessageId.value }, step = { liveSupplementStep.value },
+    mainInputs = mainInputs, observed = { inputObservation }, observe = { inputObservation = it },
+    status = { processingStatus.value = it },
+    reserve = { history, source, validate -> reserveHandoff(history, source) { validate() } },
+    checkpoint = { history, result, acknowledged, validate ->
+        commitContext(history, result, reason = ConversationWriteReason.CHECKPOINT, onAcknowledged = acknowledged) { validate() }
+    },
+)
 
 /** Persist only the attempted source, never the candidate's trims, omissions or summary.
  * Acknowledgement advances the binding even if generation or the final commit later fails. */
@@ -345,7 +103,7 @@ private suspend fun ConversationSession.reserveHandoff(
 private fun maintenanceOrigin(requestId: String?) =
     if (requestId == null) MaintenanceOrigin.USER else MaintenanceOrigin.DEBUG
 
-private fun ContextHistory.sampleScope(route: String) = with(state) {
+internal fun ContextHistory.sampleScope(route: String) = with(state) {
     SampleScope(route, nodeIds, excludedMessages,
         policy.triggerTokens.takeIf { it > 0 }?.let { InputPreference(it, policy.targetPercent) })
 }

@@ -6,13 +6,10 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagParser
-import me.rerere.rikkahub.data.files.FilesManager
 import kotlin.time.Clock
 
 /** Only a completed generation step owns the new inline images. No preview or tool output is saved here. */
-internal class GeneratedMediaSaver(private val saveImage: suspend (String) -> String) {
-    constructor(files: FilesManager) : this(files::saveGeneratedImage)
-
+class GeneratedMediaSaver(private val saveImage: suspend (String) -> String) {
     suspend fun save(message: UIMessage, newPartsFrom: Int): UIMessage {
         var saved: MutableList<UIMessagePart>? = null
         for (i in newPartsFrom until message.parts.size) {
@@ -25,7 +22,7 @@ internal class GeneratedMediaSaver(private val saveImage: suspend (String) -> St
     }
 }
 
-internal class ChatStepHooks(
+class ChatStepHooks(
     private val saver: GeneratedMediaSaver,
     private val takePendingParts: suspend () -> List<UIMessagePart>,
     private val prepareOriginal: (suspend (StepInput, StepRequest?) -> StepRequest)? = null,

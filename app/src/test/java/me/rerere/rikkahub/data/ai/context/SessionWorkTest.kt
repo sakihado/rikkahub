@@ -292,6 +292,21 @@ class SessionWorkTest {
         val released = pinned.change(WorkPatch(release = ref))
         assertTrue(released.work.active.isEmpty())
         assertFalse(plan(released).permitsTrim(released.units(old.id).single(), relax = true))
+
+        // The second investigation uses the exact same original. Ending notes may remove a
+        // preference, never a user pin. Check the projected payload, not just the mark.
+        val closed = pinned.change(WorkPatch(endPhase = true))
+        assertTrue(closed.work.active.isEmpty())
+        suspend fun outbound(input: ContextHistory): UIMessagePart.Tool {
+            val local = input.manualTrim(null, 0)
+            assertEquals(history.original, local.original)
+            val step = StepRequest(ContextProjection(local).render().requestHistory(), TextGenerationParams(Model()))
+            return step.measure(null).step.messages.single { it.id == old.id }.getTools().single()
+        }
+        assertEquals(tool.output, outbound(active).output)
+        assertEquals(tool.output, outbound(closed).output)
+        assertTrue(outbound(ended).output != tool.output)
+        assertEquals(ref, historyRef(old.id, closed.original.single { it.id == old.id }.getTools().single()))
     }
 
     @Test fun `direct and last_user respect real provenance even for identical text and copied answers`() = runTest {

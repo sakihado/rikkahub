@@ -1,16 +1,9 @@
 package me.rerere.rikkahub.data.ai
 
-import android.os.Build
-import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.model.ConversationRole
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import java.util.Locale
-import java.util.TimeZone
 
 /** Immutable values for one turn. Only the chosen system prompt enters the single-pass renderer. */
-internal class SystemPromptVariables(
+class SystemPromptVariables(
     character: String,
     modelName: String,
     date: String,
@@ -38,25 +31,10 @@ internal class SystemPromptVariables(
 
     companion object {
         private val TOKEN = Regex("""(?<!\{)\{\{([a-z_]+)\}\}(?!\})""")
-
-        fun capture(role: ConversationRole, model: Model, nickname: String): SystemPromptVariables {
-            val locale = Locale.getDefault()
-            val zone = TimeZone.getDefault()
-            return SystemPromptVariables(
-                character = role.name,
-                modelName = model.displayName,
-                date = LocalDate.now(zone.toZoneId()).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)),
-                locale = locale.displayName,
-                timezone = zone.displayName,
-                deviceInfo = "${Build.BRAND} ${Build.MODEL}",
-                systemVersion = "Android SDK v${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})",
-                user = nickname,
-            )
-        }
     }
 }
 
-internal fun ConversationRole.systemPromptSource(conversationPrompt: String?, projectPrompt: String? = null): String {
+fun ConversationRole.systemPromptSource(conversationPrompt: String?, projectPrompt: String? = null): String {
     val base = conversationPrompt?.takeIf { it.isNotBlank() } ?: systemPrompt
     if (projectPrompt.isNullOrBlank()) return base
     return if (base.isBlank()) projectPrompt else "$base\n\n$projectPrompt"
