@@ -18,7 +18,11 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.AssistantStopReason
 import me.rerere.rikkahub.data.ai.*
+import me.rerere.rikkahub.data.ai.context.ContextAction
+import me.rerere.rikkahub.data.ai.context.ContextCommand
+import me.rerere.rikkahub.data.ai.context.ContextResponse
 import me.rerere.rikkahub.data.ai.context.ContextHistory
+import me.rerere.rikkahub.data.ai.history.HistoryText
 import me.rerere.rikkahub.data.ai.context.LocalTurnScope
 import me.rerere.rikkahub.data.ai.context.RequestMeter
 import me.rerere.rikkahub.data.ai.history.ArchiveReader
@@ -54,10 +58,10 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
     override val searchServices = emptyList<me.rerere.search.SearchServiceOptions>()
     override val searchCommonOptions = SearchCommonOptions()
     override val ocrModelId = Uuid.random()
-    override val retry = RetryPolicy.NONE
+    override var retry = RetryPolicy.NONE
     override val nickname = "test"
     override val ocrPrompt = ""
-    override fun reasoning(route: LocalExecutionTarget, params: TextGenerationParams) = null
+    override val reasoning = { _: LocalExecutionTarget, _: TextGenerationParams -> null }
     override fun remembered(preset: Uuid) = ModelChoice(models.first().id)
     override fun grant(id: Uuid) = null
     override suspend fun selectAssistant(id: Uuid) = Unit
@@ -119,7 +123,12 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
     override val runtimeVersion = "offline"
     override fun elapsedMillis() = System.nanoTime() / 1_000_000
     override val notices = emptyFlow<BackgroundShellNoticeEvent>()
-    override val archives: ArchiveReader get() = error("no archive")
+    override val archives = object : ArchiveReader {
+        override suspend fun <T> withArchive(
+            conversationId: Uuid, archiveId: String, expectedBytes: Long?, prefix: String,
+            block: suspend HistoryText.() -> T,
+        ): T = error("inline evidence must not depend on files")
+    }
     override fun openRecords(uploads: () -> Set<String>, archives: (Uuid, Uuid?) -> LiveArchiveState) = this
     override fun postTurn(error: (Throwable, Uuid?, String?, ChatErrorSolution?) -> Unit) = this
     override fun watchDrafts(owner: (Uuid) -> Boolean, orphaned: (Set<String>) -> Unit) = Unit
@@ -167,6 +176,8 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
     }
     private fun text(value: String) = listOf(UIMessagePart.Text(value))
     private val writes = CopyOnWriteArrayList<Uuid>()
+    private var evidence: (String) -> String = { "evidence-$it" }
+    private var onRead: suspend () -> Unit = {}
     private val reads = CopyOnWriteArrayList<String>()
     override fun prompt(binding: LocalTurnBinding, nickname: String) = SystemPromptVariables(binding.role.name,
         binding.target.model.displayName, "today", "test", "UTC", "offline", "none", nickname)
@@ -182,7 +193,7 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
         conversationId: Uuid, live: LiveTurn, currentHandoff: suspend () -> JsonObject,
         currentHistory: () -> Pair<ContextHistory, Uuid?>) = listOf(
         Tool("write", "change", needsApproval = { true }) { writes += conversationId; text("changed") },
-        Tool("inspect", "read") { args -> reads += args.toString(); text("evidence-$args") },
+        Tool("inspect", "read") { args -> reads += args.toString(); onRead(); text(evidence(args.toString())) },
     )
     private data class Request(val model: String, val messages: List<UIMessage>, val tools: List<String>)
     private val sent = CopyOnWriteArrayList<Request>()
@@ -303,6 +314,112 @@ class RuntimeServiceTest : CatalogSource, ConversationCatalog, SessionEnvironmen
         assertTrue(sent.isEmpty())
         assertTrue(service.errors.value.isNotEmpty())
         assertEquals(1, commits.count { it.handoff != null })
+    }
+
+    @Test fun `saved choices without template bind parallel results and exactly one supplement across retry restart and explicit handover`() = fixture {
+        retry = RetryPolicy(1, kotlin.time.Duration.ZERO)
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val pending = CompletableDeferred<Unit>()
+        onRead = { reading.complete(Unit); release.await() }
+        script = { _, n -> when (n) {
+            1 -> listOf(call("inspect", """{"row":1}"""), call("inspect", """{"row":2}"""))
+            2 -> throw java.io.IOException("retry without adopting a second copy")
+            3 -> listOf(call("inspect", """{"row":3}"""))
+            4 -> { pending.complete(Unit); awaitCancellation() }
+            5 -> listOf(call("write"))
+            6 -> text("handed over")
+            7 -> text("queued once")
+            else -> error("unexpected dispatch $n")
+        } }
+        assertNull(preset(assistantId))
+        send("investigate")
+        reading.await()
+        val target = checkNotNull(rows.getValue(a).supplementTarget())
+        service.perform(a, ConversationAction.Supplement(target, text("limit to local")))
+        send("later")
+        assertEquals(text("later"), readQueue(a).single().parts)
+        service.perform(a, ConversationAction.Configure(modelId = models.last().id))
+        release.complete(Unit)
+        pending.await()
+        assertEquals(List(4) { "alpha" }, sent.map { it.model })
+        for (request in sent.slice(1..2)) {
+            assertTrue(request.body().contains("limit to local"))
+            assertEquals(2, request.messages.flatMap { it.getTools() }.count { it.output.isNotEmpty() })
+        }
+        val old = service.observeExecution(a).filterNotNull().first().id
+        assertTrue(service.stopExecution(a, old)); settle(); reopen()
+        assertTrue(service.getInboxFlow(a).value.paused)
+        assertEquals(4, sent.size)
+        val answer = rows.getValue(a).messageNodes.last().currentMessage.id
+        service.perform(a, ConversationAction.Continue(answer)); settle()
+        assertEquals("beta", sent.last().model)
+        assertTrue(sent.last().body().contains("limit to local"))
+        assertFalse(sent.last().body().contains("later"))
+        assertTrue(writes.isEmpty())
+        val approval = rows.getValue(a).pendingToolCalls.single()
+        assertTrue(service.handleToolApproval(a, approval.approvalId, true).await()); settle()
+        val candidate = rows.getValue(a).messageNodes.single { it.selectedId == answer }.selectedCandidate!!
+        val steps = candidate.originals.filterIsInstance<ModelStep>()
+        val accepted = candidate.originals.filterIsInstance<ModelResponse>()
+        val attempts = candidate.originals.filterIsInstance<ModelAttempt>()
+        assertEquals(1, steps.flatMap { it.supplements }.size)
+        assertEquals(2, attempts.count { it.stepId == steps[1].id })
+        assertEquals(attempts[2].id, accepted[1].attemptId)
+        assertEquals(listOf(models[0].id, models[0].id, models[1].id, models[1].id), accepted.map { response ->
+            steps.single { it.id == response.stepId }.source.modelId
+        })
+        assertEquals(4, candidate.calls.size)
+        assertTrue(service.getInboxFlow(a).value.paused)
+        service.perform(a, ConversationAction.ResumeQueue); settle()
+        assertEquals(List(4) { "alpha" } + List(3) { "beta" }, sent.map { it.model })
+        assertTrue(sent.last().body().contains("later"))
+        assertEquals(3, reads.size)
+        assertEquals(listOf(a), writes)
+        assertTrue(readQueue(a).isEmpty())
+        reopen()
+        assertEquals(7, sent.size)
+    }
+
+    @Test fun `two older batches can shrink without changing a pin the new pair or the archived sources`() = fixture {
+        evidence = { id -> "page-$id:" + if ("old" in id) "bulk-$id".repeat(900) else "fresh" }
+        script = { _, n -> when (n) {
+            1 -> listOf(call("inspect", """{"old":1}"""))
+            2 -> listOf(call("inspect", """{"old":2}"""))
+            3 -> listOf(call("inspect", """{"old":3}"""))
+            4 -> text("collected")
+            5 -> listOf(call("inspect", """{"new":1}"""), call("inspect", """{"new":2}"""))
+            6 -> text("compared")
+            else -> error("unexpected request $n")
+        } }
+        send("collect three pages"); settle()
+        val original = rows.getValue(a).messageNodes.last().selectedCandidate!!
+        assertEquals(3, original.calls.size)
+        suspend fun act(action: ContextAction, part: Int): ContextResponse {
+            val status = checkNotNull(ContextHistory(rows.getValue(a)).statusFor(original.id))
+            val request = ContextCommand(original.id, status.version, action, part)
+            return checkNotNull(service.perform(a, ConversationAction.Context(request)).context)
+        }
+        act(ContextAction.PIN_TOOL, 2)
+        val pins = rows.getValue(a).contextState.pins
+        assertEquals(1, pins.size)
+        service.perform(a, ConversationAction.Configure(modelId = models.last().id))
+        reopen()
+        send("compare the third with two fresh pages"); settle()
+        assertEquals(listOf("alpha", "alpha", "alpha", "alpha", "beta", "beta"), sent.map { it.model })
+        val saved = rows.getValue(a)
+        val refs = saved.contextState.trimmed.filterNot { it.manual }
+        assertEquals(2, refs.map { it.messageId }.distinct().size)
+        assertEquals(pins, saved.contextState.pins)
+        assertEquals(original.originals, saved.messageNodes[1].selectedCandidate!!.originals)
+        val output = sent.last().messages.flatMap { it.getTools() }.flatMap { it.output }.filterIsInstance<UIMessagePart.Text>()
+        assertEquals(2, output.count { it.text.endsWith(":fresh") })
+        assertTrue(output.any { "bulk-{\"old\":3}" in it.text })
+        assertFalse(output.any { "bulk-{\"old\":1}" in it.text || "bulk-{\"old\":2}" in it.text })
+        assertTrue("bulk-{\"old\":1}" in act(ContextAction.READ, 0).text)
+        assertTrue("bulk-{\"old\":2}" in act(ContextAction.READ, 1).text)
+        assertEquals(5, reads.size)
+        assertEquals("compared", saved.currentMessages.last().toText().takeLast(8))
     }
 
     @Test fun `old foreground timeout cannot stop successor or pause its queue`() = fixture {

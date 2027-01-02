@@ -113,8 +113,21 @@ class FastCheckTest(unittest.TestCase):
                 args = self.calls()[-1]["args"]
                 app = args[args.index(":app:testGithubDebugUnitTest") + 1:]
                 filters = [app[i + 1] for i, arg in enumerate(app) if arg == "--tests"]
-                for suite in ("ConversationSessionTest", "ConversationSessionManagerTest", "ConversationInboxTest"):
+                for suite in ("ConversationSessionTest", "TurnEngineTest", "ConversationInboxTest"):
                     self.assertIn("me.rerere.rikkahub.service." + suite, filters)
+
+    def test_runtime_session_suites_are_unfiltered_and_independent(self):
+        self.write("core/runtime/src/test/kotlin/RuntimeServiceTest.kt")
+        self.assert_success(self.run_check("pre-push"))
+        args = self.gradle_args()
+        self.assertIn(":core:runtime:test", args)
+        self.assertNotIn("--tests", args)
+        self.assertFalse(any(arg.startswith(":app:") for arg in args))
+        tests = ROOT / "core/runtime/src/test/kotlin/me/rerere/rikkahub/service"
+        for suite in ("ConversationSessionManagerTest", "PostTurnCoordinatorTest", "RuntimeServiceTest"):
+            self.assertTrue((tests / (suite + ".kt")).is_file(), suite)
+            for name in ("app-core-tests.txt", "app-smoke-tests.txt"):
+                self.assertNotIn(suite, (ROOT / "tools" / name).read_text())
 
     def write(self, name, text="// test\n"):
         path = self.root / name
@@ -191,6 +204,14 @@ class FastCheckTest(unittest.TestCase):
         args = self.gradle_args()
         self.assert_device_preflight(args)
         self.assertTrue(all(t.startswith(":app:") for t in args if t.startswith(":")))
+
+    def test_acp_adapter_checks_the_android_consumers(self):
+        self.write("acp/src/main/java/Agent.kt")
+        self.assert_success(self.run_check("pre-push"))
+        args = self.gradle_args()
+        self.assertIn(":acp:testDebugUnitTest", args)
+        self.assert_device_preflight(args)
+        self.assertIn(":app:testGithubDebugUnitTest", args)
 
     def test_tool_implementation_is_not_script_tooling(self):
         self.write("capabilities/src/main/java/Device.kt")

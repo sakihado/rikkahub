@@ -4,7 +4,7 @@
 
 ## 施工地图
 
-**[D05 整体验收](session-collaboration-design.md#d05-最小入口与整体收官)已通过。** P3（K10 含 S0 至 K13，`6f5900e7`）已独立验收。P4（K14–K17 含 S0 和审批返工，`803f5fa4`）已主审通过。P5 串行施工，停点为 K21 整体审阅。按下述行为与同一提交的常规 CI、打包和三组离线设备结果核对。未做 K15 并行试点、真实协作试用或真实 ACP 交接。
+**[D05 整体验收](session-collaboration-design.md#d05-最小入口与整体收官)已通过。** P3（K10 含 S0 至 K13，`6f5900e7`）已独立验收。P4（K14–K17 含 S0 和审批返工，`803f5fa4`）已主审通过。P5（K18–K21 含 S0）停在 K21，**待主审整体验收**。按下述行为与同一提交的常规 CI、打包和三组离线设备结果核对。未做 K15 并行试点、真实协作试用或真实 ACP 交接。
 
 | 阶段 | 施工顺序 | 审阅停点 |
 | --- | --- | --- |
@@ -148,7 +148,7 @@ K14 后按[协作试用证据复查](session-collaboration-design.md#k14-后复�
 
 **入口**：`ConversationSessionManager`、`TurnEngine`、`SessionContext`、`ChatService` 剩余业务部分、`FakeConversationStore`、`TurnEngineTest`。
 
-按已定边界成组搬迁，保持入口和行为。内核组合测试从生产的会话操作入口发起，只替换外部能力。对照 `SessionCollaborationTest` 自行组装开轮和 `LegacyTurnFixture` 驱动旧流程的用例：让正式代码决定出队、占槽、请求准备和收尾，不能让夹具代做。保留确有兼容价值的旧样本，当前保证已有等价覆盖后撤掉多余驱动。
+按已定边界成组搬迁，保持入口和行为。内核组合测试从生产的会话操作入口发起，只替换外部能力。对照施工前 `SessionCollaborationTest` 自行组装开轮和 `LegacyTurnFixture` 驱动旧流程的用例：让正式代码决定出队、占槽、请求准备和收尾，不能让夹具代做。保留确有兼容价值的旧样本，当前保证已有等价覆盖后撤掉多余驱动。
 
 `TurnEngineTest` 等依赖 Web DTO、ACP 协议、Shell、Room 用量记录的场景留在对应集成侧。不以 `testImplementation(:app)`、共享源码或扩大生产可见性解决测试依赖。
 

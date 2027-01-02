@@ -64,7 +64,8 @@ interface ConversationCatalog {
     val ocrPrompt: String
     fun grant(id: Uuid): DataGrant?
     fun remembered(preset: Uuid): ModelChoice
-    fun reasoning(route: LocalExecutionTarget, params: TextGenerationParams): ReasoningOptions?
+    // A stateless protocol function, not a bound reference to the settings snapshot.
+    val reasoning: (LocalExecutionTarget, TextGenerationParams) -> ReasoningOptions?
 }
 
 data class DataGrant(val memory: String?, val recent: Boolean, val useRoleName: Boolean)
@@ -171,7 +172,7 @@ fun ConversationCatalog.localResources(
         if (compression || choices == null) emptyList() else mcpServers.filter { it.id in choices.servers },
         if (compression || choices == null || !choices.web) null else searchServices.singleOrNull { it.id == choices.searchService },
         searchCommonOptions, if (compression) null else resolve(ModelChoice(ocrModelId)),
-        reasoning = ::reasoning,
+        reasoning = reasoning,
     )
 }
 

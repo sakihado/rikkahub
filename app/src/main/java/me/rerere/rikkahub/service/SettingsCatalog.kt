@@ -46,8 +46,9 @@ internal class SettingsCatalog(private val settings: Settings) : ConversationCat
     override fun grant(id: Uuid) = settings.assistants.singleOrNull { it.id == id }?.let {
         DataGrant(it.memoryId.takeIf { _ -> it.enableMemory }, it.enableRecentChatsReference, it.useAssistantAvatar)
     }
-    override fun reasoning(route: LocalExecutionTarget, params: me.rerere.ai.provider.TextGenerationParams) =
+    override val reasoning = { route: LocalExecutionTarget, params: me.rerere.ai.provider.TextGenerationParams ->
         route.setting.reasoningOptions(params, route.capabilities)
+    }
 }
 
 internal fun Settings.rememberFirstSend(preset: Uuid, target: LocalExecutionTarget): Settings {

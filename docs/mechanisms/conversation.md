@@ -24,7 +24,7 @@ Room 43 新增 `conversation_queue`，按会话和稳定输入身份保存待发
 
 新建时就为会话确定身份和配置基线，加入预设的初始消息，不等首次发送才套用设置。两个使用同一预设的草稿可以各自选择工具和模型。只打开空白页不要求写一行历史；编辑过的草稿可以保留。重开已有会话不是新建，不重新插入开场消息，也不按最近使用的预设重置配置。
 
-**新建选模**：`Settings.newConversation` 优先使用本次明确选择，否则读该预设的首发模型偏好（实际渠道 ID 与模型条目 ID），没有记录才取全局聊天模型。渠道或模型失效时保留选择，不按同名条目改投。`Assistant.chatModelId` 只用于旧会话补齐，不再决定新草稿。只有新草稿第一次发送并要求本地模型回复时，才按开轮实际绑定的条目和渠道更新该预设的首发偏好。开场消息、只添加消息、通知、辅助请求、重答、继续和分叉都不写。旧记录没有可靠的首发标志时不从历史猜测。Android 首页与草稿共用 `newChatChoice`。Web 等草稿握手返回会话选择，再按服务端的可用性展示；两端都不能仅凭目录里还有同名模型就当作原渠道可用。
+**新建选模**：`ConversationCatalog.newConversation`（`ConversationPreset.kt`） 优先使用本次明确选择，否则读该预设的首发模型偏好（实际渠道 ID 与模型条目 ID），没有记录才取全局聊天模型。渠道或模型失效时保留选择，不按同名条目改投。`Assistant.chatModelId` 只用于旧会话补齐，不再决定新草稿。只有新草稿第一次发送并要求本地模型回复时，才按开轮实际绑定的条目和渠道更新该预设的首发偏好。开场消息、只添加消息、通知、辅助请求、重答、继续和分叉都不写。旧记录没有可靠的首发标志时不从历史猜测。Android 首页与草稿共用 `newChatChoice`。Web 等草稿握手返回会话选择，再按服务端的可用性展示；两端都不能仅凭目录里还有同名模型就当作原渠道可用。
 
 **升级与恢复**：设置可编辑前分批读取旧会话的配置列，按当时仍能取得的原预设补缺，不重插开场消息。已有工具 `defaults` 不代表已保存角色参数。旧 `new:` 草稿先按原来的稳定 ID 保留会话头，文本和附件仍由草稿管理器接续。换库恢复要重新检查；仅恢复设置则先保全原库。缺预设或配置损坏时保留历史，提示重新选择，不拿当前预设补位。
 
@@ -82,4 +82,4 @@ Room 43 新增 `conversation_queue`，按会话和稳定输入身份保存待发
 
 ## 核对实现
 
-创建与合并看 `Settings.newConversation`、`Conversation.bindConfig`、`Conversation.choose`、`rebind`、`withCustomPrompt` 和 `withSupplementalPrompt`；生效值看 `LocalResources`、`:core:runtime` 的 `LocalTurnBinding`、`LocalTurnScope`、`systemPromptSource` 和 `ChatRequestFactory`，不能只看展示用的 `getAssistantOf`。升级与恢复看 `freezeConversationBaselines` 和 `ConversationBaselineUpgradeTest`（[施工前样本](../../app/src/test/resources/conversation-f45e654a)）。文件夹与 Web 入口看 `Project.kt`、`ProjectRepository`、`ProjectControls`、`ConversationMetadataController`、`FolderRoutes` 与 `FolderDto`。另参考 `ConversationConfigTest`、`ConversationProjectTest`、`ProjectRoutesTest`、`ConversationForkTest`。执行过程见[执行、工具与恢复](execution.md)。
+创建与合并看 `ConversationCatalog.newConversation`（`ConversationPreset.kt`）、`Conversation.bindConfig`、`Conversation.choose`、`rebind`、`withCustomPrompt` 和 `withSupplementalPrompt`；生效值看 `LocalResources`、`:core:runtime` 的 `LocalTurnBinding`、`LocalTurnScope`、`systemPromptSource` 和 `ChatRequestFactory`，不能只看展示用的 `getAssistantOf`。升级与恢复看 `freezeConversationBaselines` 和 `ConversationBaselineUpgradeTest`（[施工前样本](../../app/src/test/resources/conversation-f45e654a)）。文件夹与 Web 入口看 `Project.kt`、`ProjectRepository`、`ProjectControls`、`ConversationMetadataController`、`FolderRoutes` 与 `FolderDto`。另参考 `ConversationConfigTest`、`ConversationProjectTest`、`ProjectRoutesTest`、`ConversationForkTest`。执行过程见[执行、工具与恢复](execution.md)。

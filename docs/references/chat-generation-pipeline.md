@@ -1,12 +1,13 @@
 # 消息生成链路：从哪里开始读
 
-这是主线代码索引，不是施工顺序。App 路径相对于 `app/src/main/java/me/rerere/rikkahub/`。查行为见[执行、工具与恢复](../mechanisms/execution.md)和[模型、渠道与跨模型接手](../mechanisms/provider.md)，查迁移范围见[内核路线](../core-decoupling-design.md)。
+这是主线代码索引，不是施工顺序。`service/` 和 `data/ai/` 的会话业务在 `core/runtime/src/main/kotlin/me/rerere/rikkahub/`，Android 适配在 `app/src/main/java/me/rerere/rikkahub/`。同包不是共享源码，跨模块按符号定位。查行为见[执行、工具与恢复](../mechanisms/execution.md)和[模型、渠道与跨模型接手](../mechanisms/provider.md)，查迁移范围见[内核路线](../core-decoupling-design.md)。
 
 | 要追的问题 | 起点 |
 | --- | --- |
+| 宿主能决定什么 | `AppModule` → `AndroidChat.androidChatService` 将设置、存储和设备能力交给 Runtime 的 `ChatService`。同一实例提供 `ChatControls`、`ConversationFacade`；App 的 `AndroidGenerationHost` 只管保活、消息效果与文案。`ChatGenerationForegroundService.onTimeout` → `stopExecution` 校验原执行 |
 | 输入、排队、继续、重新生成 | `service/ConversationFacade` 的 `submit` / `perform` → `ChatService` → `ConversationTurnCoordinator` |
-| 下一轮选择从哪里来 | 新建看 `data/model/Project.kt`、`ConversationBindings`；修改看 `service/ConversationMetadataController.configure` → `ConversationChoices.kt` 的 `choose`；持久化值见 `:core:model` 的 `ConversationConfig` |
-| 本轮实际发往哪里 | `data/ai/LocalResources.kt` 的 `chatInputs` / `resolve` → `:core:runtime` 的 `targetOn`、`LocalExecutionTarget` 与 `LocalTurnBinding`。`ChatRequestFactory.createContext` 装配请求，`LocalTurnScope.requestCurrent` 按原选择复核 `requestKey` 与授权。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
+| 下一轮选择从哪里来 | 新建看 `ConversationPreset.newConversation`、App 的 `SettingsCatalog` / `ConversationBindings`；修改看 `service/ConversationMetadataController.configure` → `ConversationChoices.kt` 的 `choose`；持久化值见 `:core:model` 的 `ConversationConfig` |
+| 本轮实际发往哪里 | `ConversationTurnCoordinator.prepareClientTurn` → `ConversationCatalog.kt` 的 `chatInputs` / `resolve` → `:core:runtime` 的 `targetOn`、`LocalExecutionTarget` 与 `LocalTurnBinding`。`ChatRequestFactory.createContext` 装配请求，`LocalTurnScope.requestCurrent` 按原选择复核 `requestKey` 与授权。再看 `createAgent` → `ChatTurnContext.agentRequest` → `:ai:engine` 的 `AgentLoop` → `:ai` 的具体协议 |
 | 普通输入何时写进历史 | `ConversationInbox.takeNext` → `ChatService.dispatchInbox` → `ConversationTurnCoordinator.sendQueuedMessage`。本地看 `ConversationSession.commitQueuedMessage`（定义在 `ConversationTurnCoordinator.kt`），原生看 `AcpTurnHost.send`。取走队首、写入输入和模型收到请求是三个时点。 |
 | 失败来自哪里，能否缩减输入重试 | `TextTransport.kt` → `ErrorParser.kt` 的 `Throwable.isInputRejection` → `AgentLoop.generateStep` → `SessionContext.prepare`；对照 `TurnOutcome` 与 `ChatError`，错误卡的来源标签不能决定重试。 |
 | 首发偏好何时记录 | `ConversationTurnCoordinator.sendQueuedMessage` → `commitQueuedMessage` → `runTurn` 绑定后 `rememberFirstSend`；不从回复或后续选择反推 |
@@ -26,10 +27,15 @@
 | 计量是否和出站一致 | `PromptCompiler.preparation` → Runtime 的 `StepRequest.measure` / `RequestMeter` → Engine 的 `measurementPayload` / `countedHistory`。`AppRequestMeter` 装配协议回放和文件版本；对照 `generationOverrides` 和实际编码。独立摘要看 `HandoffBudget.fit` 与 `dispatchCompression`，空闲预览看 `manualPlan`。文件上传回退看 `GoogleFileManager`；连续与重开校准看 `InputObservation.kt`、`RestoreUsage.kt`，派发看 `SessionContext.validateBudget` |
 | 流式内容、审批与落盘 | `service/TurnEngine` 归约 `TurnEvent`；`ConversationSession` 分开维护已提交状态与流式预览。副作用前的 `StepCheckpointed` 不能用预览或异步保存代替 |
 | 页面和 Web 看到了什么 | `observeDisplay`、`observeStream`、`web/routes/ConversationStreamRoute.kt`。`replyMessageId` 标出操作对象，同代同版本的 `reply_action` 只刷新操作提示，`options_changed` 只让浏览器重查有效选项。附件编辑看 `restoreWebParts`；现场检查见[跨对话调试](../conversation-debugging.md) |
-| 外部 Agent | `service/acp/AcpTurnHost` 管理连接与绑定，`AcpBackend` 处理协议事件。远端工具显示不等于本地派发 |
-| 生成结束后的工作 | `service/PostTurnCoordinator`；按请求记账另看 `data/ai/UsageRecorder` |
+| 外部 Agent | Runtime 的 `AcpTurnHost` 先失效旧绑定，通过 App `AndroidAcp` 提供的目标交给 `:acp` 的 `workspaceTarget`、`AcpBackend` 处理连接和协议事件。终态提交后才能重绑。远端工具显示不等于本地派发 |
+| 生成结束后的工作 | `service/PostTurnCoordinator` 决定时序，`ConversationSession.updateMetadata` 在写锁内复核目标；App `ServicePostTurnHost` 提供实际辅助请求、持久化与文案。按请求记账另看 `data/ai/UsageRecorder` |
 
 核对选路别只看聊天入口。从 `getProviderByType`、`generateText` / `streamText` 反查 `TranslationHandler`、`ConversationMetaGenerator`、`ImageOcr`、`MemoryConsolidator`、委派和摘要。`findProvider` 可用于查归属，不证明目标可执行；设置页 `ProviderConnectionTester` 用的是编辑草稿，不代表会话实际选路。
+
+## 如何分层复验
+
+- 单独执行 `./gradlew --no-daemon :core:runtime:test --rerun`。`RuntimeServiceTest` 经 `perform`、预览、审批、队列与协作入口发起，替换模型网络、存储和系统效果，捕获实际交给模型的请求；不用页面、App 或测试版调度器。它不能证明 SQL 的事务性或具体渠道的编码。
+- App 的 `CollaborationServiceTest` 对照真实装配、SQLite 和 HTTP 拦截，`SessionCollaborationTest` 用 `prepareClientTurn` 复验精确故障点；`OriginalHistoryTest` 核对重新打开、分叉和版本原件。`LegacyRows` 只对照旧行及 C01 冻结载荷，不能用它证明现行开轮和审批。协议编码对照 `ProtocolReplayBudgetTest`，设备专项另见[验收选择](../../tools/FAST_CHECK.md#业务验收选择)。
 
 ## 换模后继续同一条回复
 

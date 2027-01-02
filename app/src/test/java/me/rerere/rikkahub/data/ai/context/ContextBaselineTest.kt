@@ -68,7 +68,7 @@ import me.rerere.rikkahub.service.PreparedTurn
 import me.rerere.rikkahub.service.SessionContext
 import me.rerere.rikkahub.service.contextPort
 import me.rerere.rikkahub.service.TurnEngine
-import me.rerere.rikkahub.service.runBaseline
+import me.rerere.rikkahub.service.compareWire
 import me.rerere.rikkahub.service.TurnOutcome
 import me.rerere.rikkahub.service.manualPlan
 import okhttp3.MediaType.Companion.toMediaType
@@ -841,7 +841,7 @@ class ContextBaselineTest {
             }
 
             val interrupted = fixture.conversation.currentMessages.last()
-            val outcome = engine.runBaseline(session, "resume-$withNotes", breakpoint = interrupted, originals = originals) { chat ->
+            val outcome = engine.compareWire(session, "resume-$withNotes", breakpoint = interrupted, originals = originals) { chat ->
                 val scope = LocalTurnScope(fixture.settings.localResources(chat), chat)
                 val compiler = ContextBaselineWorkloads.offlineCompiler(fixture.providerB, fixture.modelB)
                 val turn = ChatTurnContext(fixture.settings.retryPolicy(), chat, compiler, scope, { true }, tools, meter = AppRequestMeter)
@@ -1019,7 +1019,7 @@ class ContextBaselineTest {
         val ledger = FakeUsageRecordDAO()
         val recorder = usageStorage(ledger, this)
         lateinit var prices: AttemptPrices
-        val outcome = engine.runBaseline(session, "parity-turn", originals = originals) { chat ->
+        val outcome = engine.compareWire(session, "parity-turn", originals = originals) { chat ->
             val scope = LocalTurnScope(settings.localResources(chat), chat)
             val compiler = ContextBaselineWorkloads.offlineCompiler(providerSetting, model)
             val turn = ChatTurnContext(settings.retryPolicy(), chat, compiler, scope, { true }, tools, meter = AppRequestMeter)

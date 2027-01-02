@@ -34,6 +34,8 @@
 ./tools/fast-check.sh app                         # 默认：App 编译和短回归
 ./tools/fast-check.sh app --tests '*ReadingScopeTest'  # 替换短回归，按需点名类或方法
 ./tools/fast-check.sh ai                          # Model / Engine / Runtime / AI；--tests 只过滤 AI
+./tools/fast-check.sh :core:runtime:test --rerun  # 强制单跑会话内核，核对 Runtime XML 与无 App 任务
+./tools/fast-check.sh :acp:testDebugUnitTest      # 协议镜像；管线、SQLite、工作区组合仍在 App
 ./tools/fast-check.sh :core:storage:testDebugUnitTest # Room 迁移、FTS 和损坏回调
 ./tools/fast-check.sh :ai:engine:test --tests '*AgentLoopTest'
 ./tools/fast-check.sh :ui:testDebugUnitTest --tests '*DataTableLayoutTest'

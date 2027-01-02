@@ -13,7 +13,7 @@ class AcpPermission(
 }
 
 /** Per execution, owned by the sink. Replacing a card retires its pending answer. */
-class AcpReview {
+internal class AcpReview {
     private var current: AcpPermission? = null
     private var answer: CompletableDeferred<AcpPermission.Option>? = null
 

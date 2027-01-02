@@ -595,10 +595,13 @@ dependencies {
     debugImplementation(libs.androidx.ui.test.manifest)
 }
 
-// JVM integration tests exercise the actual runtime against Android adapters (Room, Web,
-// Shell, ACP). Friend only the test compiler to the compiled main jar, never App production.
-val runtimeJar = project(":core:runtime").layout.buildDirectory.dir("libs")
-tasks.withType<KotlinCompile>().matching { it.name.endsWith("UnitTestKotlin") }.configureEach {
-    friendPaths.from(runtimeJar.map { it.asFileTree.matching { include("runtime.jar", "runtime-*.jar") } })
+// Integration tests (including the device upgrade suite) need the original internal
+// projections and mutation guards. Only test compilers see the compiled main jar as a
+// friend. Do not export write handles, include Runtime sources or friend the App itself.
+val runtimeJar = project(":core:runtime").layout.buildDirectory.file("libs/runtime.jar")
+tasks.withType<KotlinCompile>().matching {
+    it.name.endsWith("UnitTestKotlin") || it.name.endsWith("AndroidTestKotlin")
+}.configureEach {
+    friendPaths.from(runtimeJar)
     dependsOn(":core:runtime:jar")
 }
